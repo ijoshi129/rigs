@@ -99,8 +99,8 @@ struct PresetEditView: View {
             VStack(alignment: .leading, spacing: 0) {
                     temperature
                     Surface {
-                        Row(title: "Hold time", detail: "10 to 90 seconds", last: true) {
-                            SquareStepper(value: hold, range: 10...90, step: 5, label: "Hold time", format: { "\($0) s" }) { hold = $0 }
+                        Row(title: "Session time", detail: "10 to 90 seconds", last: true) {
+                            SquareStepper(value: hold, range: 10...90, step: 5, label: "Session time", format: { "\($0) s" }) { hold = $0 }
                         }
                     }
                     .padding(.top, 24)

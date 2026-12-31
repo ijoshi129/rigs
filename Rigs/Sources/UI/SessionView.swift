@@ -25,6 +25,22 @@ struct SessionView: View {
     /// The last thing the power button showed before Stop took its place.
     @State private var wasStarting = false
 
+    /// Where the active preset is expected to go. Worked out when a session starts, not on every reading.
+    @State private var forecast: TimedHeat.Forecast?
+
+    private func plan(_ d: RigDisplay) -> TimedHeat.Forecast? {
+        #if DEBUG
+        if let scene = DebugLaunch.scene, d.phase == .holding, let kind = d.curve, let t = d.targetF {
+            var p = Switch2.State().presets[1]
+            p.fahrenheit = t; p.holdSeconds = d.holdTotal; p.profile = kind
+            let last = SessionEntry(start: .now, targetF: t, profile: kind.name, holdSeconds: d.holdTotal, peakF: t,
+                                    trace: DebugLaunch.trace(target: t, hold: d.holdTotal, profile: kind.name))
+            return TimedHeat.forecast(p, history: scene.hasPrefix("ascent") && scene != "ascent" ? [] : [last])
+        }
+        #endif
+        return rig.activePreset.flatMap { TimedHeat.forecast($0, history: model.log.entries) }
+    }
+
     var body: some View {
         let d = RigDisplay(rig: rig, model: model, memory: memory)
         GeometryReader { geo in
@@ -36,7 +52,16 @@ struct SessionView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         readout(d, compact: compact).padding(.top, compact ? 12 : geo.size.height * 0.035)
                         if d.isActive, !d.isStale {
-                            HeatTrace(display: d, tint: d.tint(heatColors: heatColors))
+                            Group {
+                                if d.phase == .holding {
+                                    TimedGraph(display: d, tint: d.tint(heatColors: heatColors), forecast: forecast)
+                                } else {
+                                    HeatTrace(display: d, tint: d.tint(heatColors: heatColors))
+                                }
+                            }
+                                .transition(.opacity)
+                                // The big numbers above say the same; past this size the captions would push the graph off screen.
+                                .dynamicTypeSize(...DynamicTypeSize.xLarge)
                                 .padding(.top, compact ? 16 : 30)
                         }
                         // Capped like the notice under the scroll view, so the warning fits without scrolling.
@@ -71,6 +96,7 @@ struct SessionView: View {
             guard !reduceMotion else { return }
             withAnimation(heating ? .easeInOut(duration: 1.4).repeatForever(autoreverses: true) : .easeOut(duration: 0.5)) { pulse = heating }
         }
+        .onChange(of: PlanKey(phase: d.phase, preset: d.presetIndex, target: d.targetF, curve: d.curve), initial: true) { forecast = plan(d) }
         .onChange(of: d.isActive) { _, active in
             guard !active else { hasRun = true; return }
             startLocked = true
@@ -208,7 +234,7 @@ struct SessionView: View {
     }
 
     private func detail(_ d: RigDisplay) -> String {
-        let preset = [d.profile, "\(d.holdTotal - d.extend * 10) s hold" + (d.extend > 0 ? " + \(d.extend * 10) s" : "")].compactMap { $0 }.joined(separator: " · ")
+        let preset = [d.profile, "\(d.holdTotal - d.extend * 10) s session" + (d.extend > 0 ? " + \(d.extend * 10) s" : "")].compactMap { $0 }.joined(separator: " · ")
         switch d.link {
         case .syncing: return "Getting its presets and settings."
         case .reconnecting, .offline:
@@ -223,9 +249,22 @@ struct SessionView: View {
         switch d.phase {
         case .idle: return "Preset \(d.presetIndex) · \(preset)"
         case .heating: return preset
-        case .holding: return "\(tempText(d.targetF, units))° · \(preset)"
+        case .holding: return progress(d) ?? "\(tempText(d.targetF, units))° · \(preset)"
         case .cooling: return "Cooling down. The glass is still hot."
         }
+    }
+
+    /// "Ascent from 415° · +27° so far". Steady has a target to stay on, so it keeps the plain line.
+    private func progress(_ d: RigDisplay) -> String? {
+        guard let curve = d.curve, curve != .steady, let from = d.targetF, let now = d.temperatureF else { return nil }
+        // Difference of the shown numbers, so it adds up in Celsius too.
+        let delta = (Int(tempText(now, units)) ?? 0) - (Int(tempText(from, units)) ?? 0)
+        let sign = delta > 0 ? "+" : delta < 0 ? "\u{2212}" : ""
+        return "\(curve.name) from \(tempText(from, units))° · \(sign)\(abs(delta))° so far"
+    }
+
+    private struct PlanKey: Equatable {
+        let phase: RigDisplay.Phase, preset: Int, target: Int?, curve: Switch2.HeatingProfile?
     }
 
     // MARK: Notices
@@ -279,7 +318,7 @@ struct SessionView: View {
                 .onLongPressGesture(minimumDuration: 0.45) { nav.edit(i) }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Preset \(i), \(tempText(p.fahrenheit, units)) degrees")
-                .accessibilityValue([p.profile?.name, p.holdSeconds.map { "\($0) second hold" }].compactMap { $0 }.joined(separator: ", "))
+                .accessibilityValue([p.profile?.name, p.holdSeconds.map { "\($0) second session" }].compactMap { $0 }.joined(separator: ", "))
                 .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
                 .accessibilityAction { if d.canCommand, !active { rig.selectPreset(i) } }
                 .accessibilityAction(named: "Edit") { nav.edit(i) }
@@ -326,7 +365,7 @@ struct SessionView: View {
     private func holdRow(_ d: RigDisplay) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Hold time").font(.rig(14)).foregroundStyle(Theme.ink2)
+                Text("Session time").font(.rig(14)).foregroundStyle(Theme.ink2)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Odometer(text: "\(d.holdTotal)")
                     Text("s")

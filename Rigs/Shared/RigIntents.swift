@@ -68,7 +68,7 @@ struct StartSessionIntent: LiveActivityIntent {
 /// Runs from the Live Activity's "+10 s" button as well as Siri and Shortcuts.
 struct ExtendSessionIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Add 10 Seconds"
-    static let description = IntentDescription("Adds 10 seconds to the hold of the session running on your Switch 2.")
+    static let description = IntentDescription("Adds 10 seconds to the session running on your Switch 2.")
 
     init() {}
 

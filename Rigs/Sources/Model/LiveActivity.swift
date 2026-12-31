@@ -18,6 +18,10 @@ final class LiveActivityController {
     private var lastSent: RigActivityAttributes.ContentState?
     private var lastSentAt = Date.distantPast
     private var startF: Int?
+    /// Lowest and highest readings since the timer started. Nil while warming
+    /// up. Descent and Valley go below the preset's temperature on purpose,
+    /// so once set it stays set until the session ends.
+    private var timed: ClosedRange<Int>?
     private var giveUp: Task<Void, Never>?
     /// Activities left by an earlier launch are dealt with on the first status.
     private var checkedLeftovers = false
@@ -41,13 +45,21 @@ final class LiveActivityController {
         }
 
         if !status.sessionActive {
+            timed = nil
             if activity != nil { end() }
             return
         }
 
         let f = status.temperatureFahrenheit
         if activity == nil { startF = f }
-        let holding = f >= target - 5
+        if f >= target - 5 || timed != nil || lastSent?.motion != nil {
+            timed = min(f, timed?.lowerBound ?? f)...max(f, timed?.upperBound ?? f)
+        }
+        let holding = timed != nil
+        let motion = timed.map {
+            TimedHeat.motion(preset?.profile, now: f, low: $0.lowerBound, high: $0.upperBound,
+                             elapsed: max(0, hold - status.sessionSecondsRemaining), points: preset?.curvePoints ?? []).word
+        }
         let content = RigActivityAttributes.ContentState(
             phase: holding ? .holding : .heating,
             temperatureF: f,
@@ -55,7 +67,8 @@ final class LiveActivityController {
             holdEnds: holding && status.sessionSecondsRemaining > 0 ? Date.now.addingTimeInterval(Double(status.sessionSecondsRemaining)) : nil,
             holdSeconds: hold,
             startF: startF,
-            extendSteps: status.sessionExtend
+            extendSteps: status.sessionExtend,
+            motion: motion
         )
 
         if activity == nil {
@@ -82,7 +95,7 @@ final class LiveActivityController {
         // The countdown ticks on its own; only send when something visible changes,
         // and the temperature at most once a second.
         guard let last = lastSent else { return }
-        let phaseChanged = last.phase != content.phase || last.holdSeconds != content.holdSeconds
+        let phaseChanged = last.phase != content.phase || last.holdSeconds != content.holdSeconds || last.motion != content.motion
         let drift = abs((last.holdEnds?.timeIntervalSince1970 ?? 0) - (content.holdEnds?.timeIntervalSince1970 ?? 0)) > 2
         let tempChanged = last.temperatureF != content.temperatureF && Date.now.timeIntervalSince(lastSentAt) >= 1
         // Even with nothing new to show, say "still here" before the stale date passes.

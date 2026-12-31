@@ -28,8 +28,8 @@ enum HeatTraceGeometry {
     }
 }
 
-/// The running session drawn as it happens: what the chamber has actually
-/// done so far, against a dashed line at the target.
+/// The warm-up drawn as it happens: the climb toward the temperature the
+/// session starts at. `TimedGraph` takes over once it gets there.
 struct HeatTrace: View {
     let display: RigDisplay
     let tint: Color
@@ -38,8 +38,8 @@ struct HeatTrace: View {
     var body: some View {
         let samples = display.trace
         let elapsed = Double(samples.last?.t ?? 0)
-        // Room on the right for the rest of the session, so the line grows across the box instead of rescaling under it.
-        let span = display.phase == .holding ? elapsed + Double(display.secondsLeft) : max(elapsed, 24) + Double(display.holdTotal)
+        // Room on the right, so the line grows across the box instead of rescaling under it.
+        let span = max(elapsed * 1.15, 30)
         let range = HeatTraceGeometry.range(samples, target: display.targetF)
         VStack(spacing: 8) {
             Canvas { ctx, size in
@@ -64,14 +64,106 @@ struct HeatTrace: View {
             }
             .frame(height: 112)
             HStack {
-                Text(samples.count > 1 ? "Measured · \(clockText(Int(elapsed)))" : "Waiting for the first readings")
+                Text(samples.count > 1 ? "Warming up · \(clockText(Int(elapsed)))" : "Waiting for the first readings")
                     .foregroundStyle(Theme.ink2)
                 Spacer()
-                Text("Target \(tempText(display.targetF, units))°").foregroundStyle(Theme.ink3)
+                Text("\(display.curve == .steady ? "Target" : "Starts at") \(tempText(display.targetF, units))°").foregroundStyle(Theme.ink3)
             }
             .font(.rig(13)).monospacedDigit()
             .padding(.horizontal, 6)
         }
+        .accessibilityHidden(true)
+    }
+}
+
+/// The timed part of a session: solid is what the chamber has done, the dot
+/// is now, dotted is where the profile is expected to go. Time runs along
+/// the bottom and real temperatures up the side.
+struct TimedGraph: View {
+    let display: RigDisplay
+    let tint: Color
+    let forecast: TimedHeat.Forecast?
+    @AppStorage(Prefs.units) private var units: Units = .f
+
+    private var ahead: [HeatSample] {
+        guard let forecast, let now = display.temperatureF else { return [] }
+        return TimedHeat.ahead(forecast, now: now, start: display.targetF ?? now, elapsed: display.elapsed, total: display.holdTotal)
+    }
+
+    /// Whole tens in the shown unit, at least forty apart, so the scale rarely moves and noise stays small.
+    private func scale(_ samples: [HeatSample]) -> (low: Int, high: Int) {
+        let f = samples.map(\.f) + [display.targetF].compactMap { $0 }
+        let shown = f.compactMap { Int(tempText($0, units)) }
+        guard let least = shown.min(), let most = shown.max() else { return (0, 40) }
+        var low = Int((Double(least - 4) / 10).rounded(.down)) * 10
+        var high = Int((Double(most + 4) / 10).rounded(.up)) * 10
+        while high - low < 40 { if (high - low) % 20 == 0 { high += 10 } else { low -= 10 } }
+        return (low, high)
+    }
+
+    private var caption: String {
+        switch forecast {
+        case let .recorded(line): "Dotted: last time, it ended at \(tempText(line.last?.f, units))°"
+        case .rough: "Dotted: a rough guess until one full session"
+        case .known: display.curve == .custom ? "Dotted: your curve" : "Dotted: your set temperature"
+        case nil: "Solid: measured so far"
+        }
+    }
+
+    var body: some View {
+        let done = display.timed
+        let ahead = ahead
+        let scale = scale(done + ahead)
+        let total = Double(max(1, display.holdTotal))
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .trailing) {
+                    Text("\(scale.high)°")
+                    Spacer(minLength: 0)
+                    Text("\(scale.low)°")
+                }
+                .frame(minWidth: 36, alignment: .trailing)
+                Canvas { ctx, size in
+                    func at(_ s: HeatSample) -> CGPoint {
+                        let shown = units == .f ? Double(s.f) : Double(s.f - 32) * 5 / 9
+                        let x = min(1, max(0, Double(s.t) / total))
+                        let y = (shown - Double(scale.low)) / Double(scale.high - scale.low)
+                        // Inset so the dot is never cut by the edge.
+                        return CGPoint(x: 7 + x * (size.width - 14), y: 8 + (1 - min(1, max(0, y))) * (size.height - 16))
+                    }
+                    func line(_ samples: [HeatSample]) -> Path {
+                        var p = Path()
+                        p.addLines(samples.map(at))
+                        return p
+                    }
+                    for y in [8, size.height - 8] {
+                        var rule = Path()
+                        rule.move(to: CGPoint(x: 0, y: y)); rule.addLine(to: CGPoint(x: size.width, y: y))
+                        ctx.stroke(rule, with: .color(Theme.ink3.opacity(0.35)), lineWidth: 1)
+                    }
+                    ctx.stroke(line(ahead), with: .color(Theme.ink2), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, dash: [0.5, 7]))
+                    guard let last = done.last else { return }
+                    var glow = ctx
+                    glow.addFilter(.shadow(color: tint.opacity(0.8), radius: 6))
+                    if done.count > 1 {
+                        glow.stroke(line(done), with: .color(tint), style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+                    }
+                    let dot = at(last)
+                    glow.fill(Path(ellipseIn: CGRect(x: dot.x - 6, y: dot.y - 6, width: 12, height: 12)), with: .color(.white))
+                }
+            }
+            .frame(height: 108)
+            HStack {
+                Text("0:00")
+                Spacer()
+                Text(clockText(display.holdTotal / 2))
+                Spacer()
+                Text(clockText(display.holdTotal))
+            }
+            .padding(.leading, 44)
+            Text(caption).foregroundStyle(Theme.ink2).padding(.top, 2).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.rig(13)).monospacedDigit().foregroundStyle(Theme.ink2)
         .accessibilityHidden(true)
     }
 }

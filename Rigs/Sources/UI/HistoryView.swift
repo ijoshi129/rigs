@@ -65,7 +65,7 @@ struct HistoryView: View {
             Image(systemName: "flame").font(.system(size: 26, weight: .light)).foregroundStyle(Theme.accent)
                 .accessibilityHidden(true)
             Text("No sessions logged yet").font(.rig(22, .light)).tracking(-0.3).padding(.top, 16)
-            Text("Run a heat from the Session tab and it shows up here with its temperature trace, peak and hold time.")
+            Text("Run a heat from the Session tab and it shows up here with its temperature trace, peak and length.")
                 .font(.rig(15)).foregroundStyle(Theme.ink2).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
             SmallButton(title: "Go to Session") { nav.tab = .session }.padding(.top, 18)
         }
@@ -122,7 +122,7 @@ struct HistoryView: View {
     /// Counters read from the rig. They cover every session, not just the ones run from this phone.
     @ViewBuilder private var lifetime: some View {
         let a = Self.analytics(rig)
-        let favorite = [a.favoriteHeatingProfile?.name, a.favoriteHoldTime.map { "\($0) s hold" }].compactMap { $0 }.joined(separator: " · ")
+        let favorite = [a.favoriteHeatingProfile?.name, a.favoriteHoldTime.map { "\($0) s session" }].compactMap { $0 }.joined(separator: " · ")
         let items: [(String, String)] = [
             a.totalHeatingCycles.map { ($0.formatted(), "heats, all time") },
             a.mostCyclesInADay.map { ("\($0)", "most in a day") },
@@ -170,9 +170,10 @@ struct HistoryView: View {
         }
         let facts = [
             e.duration.map { clockText(Int($0.rounded())) },
-            e.holdSeconds.map { "\($0) s hold" + (e.extended ? ", extended" : "") },
+            e.holdSeconds.map { "\($0) s session" + (e.extended ? ", extended" : "") },
             e.peakF > 0 ? "peak \(tempText(e.peakF, units))°" : nil,
-            e.heatUpSeconds.map { "\($0) s to heat" },
+            // One or the other: both make the row three lines long.
+            finish(e) ?? e.heatUpSeconds.map { "\($0) s to heat" },
             e.joinedLate ? "joined part way" : nil,
         ].compactMap { $0 }.joined(separator: " · ")
         let time = e.start.formatted(date: .omitted, time: .shortened)
@@ -199,6 +200,12 @@ struct HistoryView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(time), \(tempText(e.targetF, units)) degrees, \(e.profile ?? "session")")
         .accessibilityValue([how?.text, facts].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    /// Where a profile ended up, for the ones that move away from their start.
+    private func finish(_ e: SessionEntry) -> String? {
+        guard let p = e.profile, p != "Steady", e.ending == .completed, let last = e.timedTrace.last else { return nil }
+        return "ended at \(tempText(last.f, units))°"
     }
 
     private func title(_ e: SessionEntry) -> some View {

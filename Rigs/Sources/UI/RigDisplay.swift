@@ -91,6 +91,19 @@ struct RigDisplay: Equatable {
     var stopping = false
     /// Measured chamber temperature over the running session.
     var trace: [HeatSample] = []
+    /// The points of a Custom profile. Empty for the built-in ones.
+    var points: [Switch2.CurvePoint] = []
+
+    /// Seconds of the timed part that have run, by the rig's own timer.
+    var elapsed: Int { max(0, holdTotal - secondsLeft) }
+    /// The timed part of the trace, `t` counted from when the timer started.
+    var timed: [HeatSample] { trace.timed(from: targetF, elapsed: elapsed) }
+    /// What the profile is doing: only Steady holds.
+    var motion: TimedHeat.Motion {
+        let temps = timed.map(\.f)
+        let now = temperatureF ?? temps.last ?? targetF ?? 0
+        return TimedHeat.motion(curve, now: now, low: min(now, temps.min() ?? now), high: max(now, temps.max() ?? now), elapsed: elapsed, points: points)
+    }
 
     /// A session is running as far as we know.
     var isActive: Bool { phase == .heating || phase == .holding }
@@ -124,7 +137,7 @@ struct RigDisplay: Equatable {
         switch phase {
         case .idle: return "Ready"
         case .heating: return "Heating"
-        case .holding: return "Holding"
+        case .holding: return motion.word
         case .cooling: return ending == .done ? "Done" : ending == .stopped ? "Stopped" : "Cooling"
         }
     }
@@ -146,7 +159,7 @@ struct RigDisplay: Equatable {
         case .heating where !isStale:
             return ["Heating to \(tempText(targetF, units)) degrees", temp.map { "now \($0)" }].compactMap { $0 }.joined(separator: ", ")
         case .holding where !isStale:
-            return ["Holding", temp, "\(secondsLeft) seconds left"].compactMap { $0 }.joined(separator: ", ")
+            return [motion.word, temp, "\(secondsLeft) seconds left"].compactMap { $0 }.joined(separator: ", ")
         case .cooling where !isStale:
             return [phaseTitle, temp, "still hot"].compactMap { $0 }.joined(separator: ", ")
         default:
@@ -170,6 +183,7 @@ extension RigDisplay {
         targetF = preset?.fahrenheit
         profile = preset?.profile?.name
         curve = preset?.profile
+        points = curve == .custom ? preset?.curvePoints ?? [] : []
         presetIndex = rig.activeIndex
         extend = rig.extend
         holdTotal = (preset?.holdSeconds ?? 30) + rig.extend * 10
@@ -183,7 +197,9 @@ extension RigDisplay {
         trace = model.log.current?.trace ?? []
         if let s, s.sessionActive {
             let atTarget = targetF.map { s.temperatureFahrenheit >= $0 - 5 } ?? false
-            phase = memory.reachedTarget || atTarget ? .holding : .heating
+            // The trace remembers it too, for an app relaunched while a profile is below its start.
+            let wasAtTarget = targetF.map { t in trace.contains { $0.f >= t - 5 } } ?? false
+            phase = memory.reachedTarget || atTarget || wasAtTarget ? .holding : .heating
         } else if isHot {
             phase = .cooling
         }
@@ -207,6 +223,13 @@ extension RigDisplay {
             if let last = trace.last { temperatureF = last.f }
             stopping = DebugLaunch.scene == "stopping"
             if DebugLaunch.scene == "stopfailed" { error = "Stop: the Switch 2 still reports heating. Use the button on the rig." }
+        case "ascent", "ascentnew", "ascentearly", "valley", "steady":
+            let kind: Switch2.HeatingProfile = DebugLaunch.scene == "valley" ? .valley : DebugLaunch.scene == "steady" ? .steady : .ascent
+            let into = DebugLaunch.scene == "ascentearly" ? 3 : 29
+            phase = .holding; link = .live; targetF = 415; holdTotal = 70; extend = 0; secondsLeft = 70 - into
+            curve = kind; profile = kind.name
+            trace = DebugLaunch.trace(target: 415, hold: 70, profile: kind.name, upTo: 18 + into)
+            temperatureF = trace.last?.f
         case "cycle": applyCycle(DebugClock.shared.t.truncatingRemainder(dividingBy: 22))
         case "done": phase = .cooling; temperatureF = 412; ending = .done; link = .live
         case "stopped": phase = .cooling; temperatureF = 286; ending = .stopped; link = .live

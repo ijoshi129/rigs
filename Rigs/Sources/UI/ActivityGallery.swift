@@ -18,7 +18,7 @@ struct ActivityGallery: View {
         }
         let all: [(String, ActivityState)] = [
             ("Heating", .init(phase: .heating, temperatureF: 318, targetF: 500, holdEnds: nil, holdSeconds: 30, startF: 71)),
-            ("Holding", .init(phase: .holding, temperatureF: 498, targetF: 500, holdEnds: .now.addingTimeInterval(18), holdSeconds: 30, startF: 71)),
+            ("Holding", .init(phase: .holding, temperatureF: 498, targetF: 500, holdEnds: .now.addingTimeInterval(18), holdSeconds: 30, startF: 71, motion: "Easing down")),
             ("Reconnecting", .init(phase: .lost, temperatureF: 498, targetF: 500, holdEnds: nil, holdSeconds: 30, startF: 71)),
             ("Done", .init(phase: .done, temperatureF: 487, targetF: 500, holdEnds: nil, holdSeconds: 30, startF: 71)),
         ]

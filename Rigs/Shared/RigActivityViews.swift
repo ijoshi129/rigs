@@ -144,7 +144,7 @@ struct ActivityStatusLine: View {
     var body: some View {
         let text = switch state.phase {
         case .heating: "Heating to \(activityTemp(state.targetF, attributes))°"
-        case .holding: "Holding"
+        case .holding: state.motion ?? "Holding"
         case .done: "Done"
         // Stale means the app itself has gone quiet, so it can't promise a reconnect.
         case .lost: stale ? "No signal from rig" : "Reconnecting…"
@@ -175,7 +175,7 @@ struct ActivityTrailing: View {
     private var label: String {
         switch state.phase {
         case .heating: "Heating"
-        case .holding: "Holding"
+        case .holding: state.motion ?? "Holding"
         case .done: "Done"
         case .lost: "Not connected"
         }

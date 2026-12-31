@@ -7,7 +7,7 @@ import RigKit
 /// - `-tab session|presets|lights|history|settings`
 /// - `-open connect|help|diagnostics|activity|activity2|preset:2|settings`
 /// - `-connect searching|connecting|waiting|failed|off|denied|unsupported`: the connect screen in that state
-/// - `-scene starting|heating|holding|stopping|stopfailed|done|stopped|lost|lostidle|syncing|lowbattery|error`:
+/// - `-scene starting|heating|holding|stopping|stopfailed|done|stopped|lost|lostidle|syncing|lowbattery|error|ascent|ascentnew|ascentearly|valley|steady`:
 ///   the rig drawn in that state.
 ///   The controls still talk to the real (or simulated) rig underneath.
 ///   `-scene cycle` walks through a whole session on a loop, for recording motion.
@@ -67,7 +67,7 @@ enum DebugLaunch {
             let swing: Double
             switch profile {
             case "Descent": swing = -28 * ease(x)
-            case "Ascent": swing = 24 * ease(x)
+            case "Ascent": swing = 62 * x
             case "Valley": swing = -24 * (0.5 - 0.5 * cos(x * 2 * .pi))
             case "Hill": swing = 22 * (0.5 - 0.5 * cos(x * 2 * .pi))
             default: swing = 0

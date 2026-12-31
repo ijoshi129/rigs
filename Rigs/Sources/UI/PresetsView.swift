@@ -38,7 +38,7 @@ struct PresetsView: View {
 
     private func row(_ p: Switch2.Preset, active: Bool, uses: Int?, d: RigDisplay) -> some View {
         let heat = Theme.heat(Double(p.fahrenheit ?? 100))
-        let facts = [p.holdSeconds.map { "\($0) s hold" }, uses.map { "\($0.formatted()) \($0 == 1 ? "heat" : "heats")" }].compactMap { $0 }.joined(separator: " · ")
+        let facts = [p.holdSeconds.map { "\($0) s session" }, uses.map { "\($0.formatted()) \($0 == 1 ? "heat" : "heats")" }].compactMap { $0 }.joined(separator: " · ")
         return Button { nav.edit(p.index) } label: {
             HStack(spacing: 14) {
                 Text("\(p.index)")
@@ -90,7 +90,7 @@ struct PresetsView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Preset \(p.index), \(tempText(p.fahrenheit, units)) degrees\(active ? ", in use" : "")")
-        .accessibilityValue([p.profile?.name, p.holdSeconds.map { "\($0) second hold" }, uses.map { "used \($0) times" }].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue([p.profile?.name, p.holdSeconds.map { "\($0) second session" }, uses.map { "used \($0) times" }].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint("Opens the editor")
         .accessibilityAddTraits(.isButton)
     }

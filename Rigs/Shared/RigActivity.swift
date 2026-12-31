@@ -17,6 +17,9 @@ struct RigActivityAttributes: ActivityAttributes {
         /// How many 10 s extensions the hold already has, 0 to 9. Nil in
         /// content from before this was sent.
         var extendSteps: Int? = nil
+        /// What the profile is doing once the timer runs: "Rising", "Easing
+        /// down", "Holding". Nil before that, and in older content.
+        var motion: String? = nil
     }
 
     var rigName: String
