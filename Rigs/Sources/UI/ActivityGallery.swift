@@ -2,12 +2,20 @@
 import SwiftUI
 
 /// Every Live Activity phase, for screenshots: `-open activity` (heating,
-/// holding) and `-open activity2` (reconnecting, done).
+/// holding), `-open activity2` (reconnecting, done) and `-open activity3`
+/// (a holding activity the system has marked stale).
 /// The system draws the real containers; these frames only approximate them.
 struct ActivityGallery: View {
     private let a = RigActivityAttributes(rigName: "Zuko", profile: "Descent", unitsCelsius: false)
 
+    /// Drawn as the widget draws content the system calls stale.
+    private var stale: Bool { DebugLaunch.open == "activity3" }
+
     private var samples: [(String, ActivityState)] {
+        let holding = ActivityState(phase: .holding, temperatureF: 498, targetF: 500, holdEnds: .now.addingTimeInterval(18), holdSeconds: 30, startF: 71)
+        if stale {
+            return [("Stale: no updates arriving", holding.shown(isStale: true)), ("The same content while live", holding)]
+        }
         let all: [(String, ActivityState)] = [
             ("Heating", .init(phase: .heating, temperatureF: 318, targetF: 500, holdEnds: nil, holdSeconds: 30, startF: 71)),
             ("Holding", .init(phase: .holding, temperatureF: 498, targetF: 500, holdEnds: .now.addingTimeInterval(18), holdSeconds: 30, startF: 71)),
@@ -20,26 +28,23 @@ struct ActivityGallery: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                ForEach(samples, id: \.0) { name, s in
+                ForEach(Array(samples.enumerated()), id: \.offset) { i, sample in
+                    let name = sample.0, s = sample.1
                     Text(name.uppercased()).font(.geist(11)).tracking(1.2).foregroundStyle(Theme.ink3)
                     HStack(spacing: 10) {
-                        pill { compactLeading(s) } trailing: { ActivityCompactTrailing(state: s) }
+                        pill { ActivityCompactLeading(state: s, attributes: a) } trailing: { ActivityCompactTrailing(state: s) }
                     }
                     ActivityLockScreen(attributes: a, state: s)
+                        .environment(\.rigActivityStale, stale && i == 0)
                         .background(Theme.background)
                         .clipShape(RoundedRectangle(cornerRadius: 22))
                     island(s)
+                        .environment(\.rigActivityStale, stale && i == 0)
                 }
             }
             .padding(16)
         }
         .background(Color(hex: 0x2A2D33))
-    }
-
-    private func compactLeading(_ s: ActivityState) -> some View {
-        Text(activityTemp(s.temperatureF, a) + "°")
-            .font(.geist(15, .medium)).monospacedDigit()
-            .foregroundStyle(s.phase == .lost ? Theme.ink3 : Theme.heat(Double(s.temperatureF)))
     }
 
     private func pill<L: View, T: View>(@ViewBuilder _ leading: () -> L, @ViewBuilder trailing: () -> T) -> some View {

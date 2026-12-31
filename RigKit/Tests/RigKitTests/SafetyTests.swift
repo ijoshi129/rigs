@@ -1,0 +1,316 @@
+import Foundation
+import Testing
+@testable import RigKit
+
+private final class Box<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+    init(_ v: T) { value = v }
+    func get() -> T { lock.withLock { value } }
+    func set(_ v: T) { lock.withLock { value = v } }
+    func update(_ f: (inout T) -> Void) { lock.withLock { f(&value) } }
+}
+
+private func elapsed(_ body: () async throws -> Void) async rethrows -> Duration {
+    let start = ContinuousClock.now
+    try await body()
+    return ContinuousClock.now - start
+}
+
+// MARK: - Timeouts
+
+@Suite struct TimeoutTests {
+    /// A continuation waiting on a Bluetooth callback does not notice
+    /// cancellation. The timeout has to fire anyway.
+    @Test func firesEvenWhenTheBodyIgnoresCancellation() async {
+        let took = await elapsed {
+            await #expect(throws: RigKitError.timeout) {
+                try await withTimeout(.milliseconds(100)) {
+                    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                        // Stands in for a callback that arrives far too late.
+                        Thread.detachNewThread {
+                            Thread.sleep(forTimeInterval: 2)
+                            c.resume()
+                        }
+                    }
+                }
+            }
+        }
+        #expect(took < .seconds(1), "took \(took)")
+    }
+
+    @Test func returnsTheValueAndPassesErrorsThrough() async throws {
+        #expect(try await withTimeout(.seconds(5)) { 7 } == 7)
+        await #expect(throws: RigKitError.malformedPacket) {
+            try await withTimeout(.seconds(5)) { throw RigKitError.malformedPacket }
+        }
+    }
+
+    @Test func cancellingTheCallerEndsTheWait() async {
+        let task = Task {
+            try await withTimeout(.seconds(30)) { try await Task.sleep(for: .seconds(30)) }
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        task.cancel()
+        let took = await elapsed { _ = await task.result }
+        #expect(took < .seconds(1))
+    }
+}
+
+// MARK: - The connect gate
+
+@Suite struct ConnectGateTests {
+    @Test func openResumesTheWaiterOnce() async throws {
+        let gate = ConnectGate()
+        let t = gate.begin()
+        let waiting = Task { try await gate.wait(t) }
+        while !gate.isWaiting { await Task.yield() }
+        #expect(gate.open())
+        try await waiting.value
+        // A second callback for the same link has nobody to resume.
+        #expect(!gate.open())
+        #expect(!gate.fail(RigKitError.notConnected))
+        #expect(!gate.isWaiting)
+    }
+
+    @Test func failureReachesTheWaiter() async {
+        let gate = ConnectGate()
+        let t = gate.begin()
+        let waiting = Task { try await gate.wait(t) }
+        while !gate.isWaiting { await Task.yield() }
+        #expect(gate.fail(RigKitError.notConnected))
+        await #expect(throws: RigKitError.notConnected) { try await waiting.value }
+    }
+
+    @Test func theConnectionStartsOnlyOnceSomeoneIsListening() async throws {
+        let gate = ConnectGate()
+        let t = gate.begin()
+        // The callback arrives the instant the connection is asked for.
+        try await gate.wait(t) { #expect(gate.open()) }
+    }
+
+    @Test func aTimeoutEndsTheWait() async {
+        let gate = ConnectGate()
+        let t = gate.begin()
+        await #expect(throws: RigKitError.timeout) { try await gate.wait(t, timeout: .milliseconds(80)) }
+        #expect(!gate.isWaiting)
+    }
+
+    /// The owner's fix: a tap on Connect takes over from a background
+    /// reconnect. The superseded waiter must be resumed, not dropped.
+    @Test func aNewAttemptResumesTheOldWaiter() async throws {
+        let gate = ConnectGate()
+        let background = gate.begin()
+        let old = Task { try await gate.wait(background) }
+        while !gate.isWaiting { await Task.yield() }
+
+        let tapped = gate.begin()
+        await #expect(throws: CancellationError.self) { try await old.value }
+        #expect(!gate.isCurrent(background) && gate.isCurrent(tapped))
+
+        let new = Task { try await gate.wait(tapped) }
+        while !gate.isWaiting { await Task.yield() }
+        gate.open()
+        try await new.value
+    }
+
+    /// A failed attempt used to leave its 20 s timer running, which then
+    /// timed out whatever attempt came next.
+    @Test func anOldTimeoutCannotEndANewerAttempt() async throws {
+        let gate = ConnectGate()
+        let first = gate.begin()
+        let a = Task { try await gate.wait(first, timeout: .milliseconds(150)) }
+        while !gate.isWaiting { await Task.yield() }
+        gate.fail(RigKitError.notConnected)
+        _ = await a.result
+
+        let second = gate.begin()
+        let b = Task { try await gate.wait(second) }
+        while !gate.isWaiting { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(gate.isWaiting, "the first attempt's timer must not fire here")
+        gate.open()
+        try await b.value
+    }
+
+    @Test func aStaleAttemptCannotWait() async {
+        let gate = ConnectGate()
+        let stale = gate.begin()
+        gate.cancel()
+        let ran = Box(false)
+        await #expect(throws: CancellationError.self) { try await gate.wait(stale) { ran.set(true) } }
+        #expect(!ran.get(), "a superseded attempt must not start a connection")
+        #expect(!gate.isWaiting)
+    }
+
+    @Test func aSecondWaitOnTheSameAttemptIsRefused() async throws {
+        let gate = ConnectGate()
+        let t = gate.begin()
+        let first = Task { try await gate.wait(t) }
+        while !gate.isWaiting { await Task.yield() }
+        await #expect(throws: CancellationError.self) { try await gate.wait(t) }
+        gate.open()
+        try await first.value
+    }
+}
+
+// MARK: - Heat safety in the settings packet
+
+/// Opcode 185 rewrites every setting, including "session on". These tests
+/// pin down that only an explicit start ever turns the heat on.
+@Suite struct HeatSafetyTests {
+    private static let notify = Switch2.Characteristics.control.notify
+
+    private static func status(heating: Bool) -> Data {
+        Data([169, 20, 0, 3, 0, 0, 12, heating ? 170 : 0, 15, 14, 1, 244, 15, 27, 170, 1, 87, 0, 60, 169])
+    }
+
+    /// A connected device over a bare transport, with every settings packet it writes.
+    private static func rig() async throws -> (Switch2Device, MockTransport, Box<[Data]>) {
+        let transport = MockTransport()
+        let writes = Box<[Data]>([])
+        transport.onWrite = { _, d in if d.first == 185 { writes.update { $0.append(d) } } }
+        let dev = Switch2Device(transport: transport)
+        try await dev.connect()
+        return (dev, transport, writes)
+    }
+
+    private static func report(_ heating: Bool, _ dev: Switch2Device, _ transport: MockTransport) async throws {
+        transport.emit(status(heating: heating), on: notify)
+        try await withTimeout(.seconds(5)) {
+            while await dev.state.status?.sessionActive != heating { try await Task.sleep(for: .milliseconds(5)) }
+        }
+    }
+
+    private static func sessionOn(_ d: Data) -> Bool { d.byte(10) == Switch2.flagOn }
+
+    @Test func aSettingChangedRightAfterStopDoesNotRestartTheHeat() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, dev, transport)
+
+        try await dev.stopSession()
+        #expect(await dev.isStopPending)
+        // The rig has not answered yet: the last status still says "heating".
+        try await dev.setBrightness(40)
+        try await dev.setLightMode(3)
+        try await dev.extendSession(steps: 2)
+        let sent = writes.get()
+        #expect(sent.count == 4)
+        #expect(sent.allSatisfy { !Self.sessionOn($0) }, "a stale status put the session back on")
+        #expect(sent[1].byte(13) == 40)
+
+        // Once the rig confirms, the stop is no longer pending.
+        try await Self.report(false, dev, transport)
+        #expect(await !dev.isStopPending)
+        await dev.disconnect()
+    }
+
+    @Test func aSessionStartedOnTheRigIsNotStoppedByASettingChange() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(false, dev, transport)
+        try await Self.report(true, dev, transport)        // the button on the rig
+        try await dev.setBrightness(55)
+        #expect(writes.get().count == 1 && Self.sessionOn(writes.get()[0]))
+        await dev.disconnect()
+    }
+
+    @Test func onlyStartTurnsTheHeatOn() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(false, dev, transport)
+        try await dev.setBrightness(10)
+        try await dev.setActivePreset(4)
+        try await dev.setAutoShutOff(minutes: 10)
+        try await dev.setHapticFeedback(false)
+        try await dev.extendSession(steps: 1)
+        try await dev.stopSession()
+        #expect(writes.get().count == 6)
+        #expect(writes.get().allSatisfy { !Self.sessionOn($0) })
+
+        // A start after a stop that was never confirmed still starts.
+        try await dev.startSession()
+        #expect(Self.sessionOn(writes.get()[6]))
+        #expect(await !dev.isStopPending)
+        await dev.disconnect()
+    }
+
+    @Test func aStopIsNotConfirmedByTheWriteAlone() async throws {
+        let (dev, transport, _) = try await Self.rig()
+        try await Self.report(true, dev, transport)
+        try await dev.stopSession()
+        // The write went out, but only the rig's own status can say it stopped.
+        #expect(await dev.state.status?.sessionActive == true)
+        #expect(await dev.isStopPending)
+        await dev.disconnect()
+    }
+
+    @Test func commandsIssuedTogetherKeepTheWriteGap() async throws {
+        let transport = MockTransport()
+        let times = Box<[ContinuousClock.Instant]>([])
+        transport.onWrite = { _, d in if d.first == 185 { times.update { $0.append(.now) } } }
+        let dev = Switch2Device(transport: transport)
+        try await dev.connect()
+        try await Self.report(false, dev, transport)
+
+        async let a: Void = dev.setBrightness(10)
+        async let b: Void = dev.setBrightness(20)
+        async let c: Void = dev.setBrightness(30)
+        _ = try await (a, b, c)
+        let t = times.get()
+        #expect(t.count == 3)
+        for (x, y) in zip(t, t.dropFirst()) {
+            #expect(y - x >= .milliseconds(90), "writes \(y - x) apart")
+        }
+        await dev.disconnect()
+    }
+}
+
+// MARK: - Saving a preset
+
+@Suite struct PresetConfirmTests {
+    private static func edited() -> Switch2.Preset {
+        var p = Switch2.Preset(index: 2)
+        p.fahrenheit = 535
+        p.celsius = Temperature.fahrenheitToCelsius(535)
+        p.holdSeconds = 45
+        p.profile = .hill
+        return p
+    }
+
+    @Test func aSaveTheRigReportsBackIsConfirmed() async throws {
+        let sim = Switch2Simulator()
+        let dev = Switch2Device(transport: sim.transport)
+        try await dev.connect()
+        let p = Self.edited()
+        #expect(await dev.presetMatches(p) == false)
+        try await dev.savePreset(p)
+        #expect(await dev.confirmPreset(p, within: .seconds(2)))
+        await dev.disconnect()
+    }
+
+    /// Writes without response can vanish. The write going out is not a save.
+    @Test func aSaveTheRigNeverReportsBackIsNotConfirmed() async throws {
+        let transport = MockTransport()
+        transport.onWrite = { _, _ in }
+        let dev = Switch2Device(transport: transport)
+        try await dev.connect()
+        let p = Self.edited()
+        try await dev.savePreset(p)
+        #expect(await dev.confirmPreset(p, within: .milliseconds(300)) == false)
+        await dev.disconnect()
+    }
+
+    @Test func aDroppedLinkEndsTheWaitAtOnce() async throws {
+        let transport = MockTransport()
+        transport.onWrite = { _, _ in }
+        let dev = Switch2Device(transport: transport)
+        try await dev.connect()
+        let p = Self.edited()
+        let waiting = Task { await dev.confirmPreset(p, within: .seconds(20)) }
+        try await Task.sleep(for: .milliseconds(100))
+        await dev.disconnect()
+        let result = Box(true)
+        let took = await elapsed { result.set(await waiting.value) }
+        #expect(result.get() == false)
+        #expect(took < .seconds(2))
+    }
+}

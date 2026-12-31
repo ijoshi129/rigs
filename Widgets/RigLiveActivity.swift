@@ -7,6 +7,7 @@ struct RigsWidgets: WidgetBundle {
     var body: some Widget {
         RigLiveActivity()
         StartHeatingControl()
+        HeatPresetControl()
         StopHeatingControl()
     }
 }
@@ -15,12 +16,15 @@ struct RigsWidgets: WidgetBundle {
 struct RigLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RigActivityAttributes.self) { context in
-            ActivityLockScreen(attributes: context.attributes, state: context.state)
+            ActivityLockScreen(attributes: context.attributes, state: context.state.shown(isStale: context.isStale))
+                .environment(\.rigActivityStale, context.isStale)
                 .activityBackgroundTint(Theme.background)
                 .activitySystemActionForegroundColor(Theme.accent)
         } dynamicIsland: { context in
-            let s = context.state
+            // Stale content is drawn as out of touch, never as a live reading.
+            let s = context.state.shown(isStale: context.isStale)
             let a = context.attributes
+            let stale = context.isStale
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     ActivityTemperature(state: s, attributes: a, size: 40)
@@ -33,24 +37,17 @@ struct RigLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     ActivityExpandedBottom(attributes: a, state: s)
+                        .environment(\.rigActivityStale, stale)
                         .padding(.horizontal, 6)
                 }
             } compactLeading: {
-                Text(activityTemp(s.temperatureF, a) + "°")
-                    .font(.geist(15, .medium)).monospacedDigit()
-                    .foregroundStyle(s.phase == .lost ? Theme.ink3 : Theme.heat(Double(s.temperatureF)))
+                ActivityCompactLeading(state: s, attributes: a)
             } compactTrailing: {
                 ActivityCompactTrailing(state: s)
             } minimal: {
-                if s.phase == .lost {
-                    Image(systemName: "antenna.radiowaves.left.and.right.slash").foregroundStyle(Theme.ink3)
-                } else {
-                    Text(activityTemp(s.temperatureF, a))
-                        .font(.geist(13, .medium)).monospacedDigit()
-                        .foregroundStyle(Theme.heat(Double(s.temperatureF)))
-                }
+                ActivityMinimal(state: s, attributes: a)
             }
-            .keylineTint(Theme.accent)
+            .keylineTint(s.phase == .lost ? Theme.ink2 : Theme.accent)
         }
     }
 }

@@ -12,6 +12,6 @@ enum Prefs {
 
 /// Formats a Fahrenheit value in the chosen units, rounded.
 func formatTemp(_ f: Int?, _ units: Units) -> String {
-    guard let f else { return "—" }
+    guard let f else { return "--" }
     return units == .f ? "\(f)" : "\(Int((Double(f - 32) * 5 / 9).rounded()))"
 }

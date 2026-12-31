@@ -1,66 +1,111 @@
 import Foundation
 import Observation
+import RigKit
 
-/// One logged heat cycle.
-struct SessionEntry: Codable, Identifiable, Equatable, Sendable {
-    let id: UUID
-    let start: Date
-    var end: Date?
-    var targetF: Int?
-    var profile: String?
-    var holdSeconds: Int?
-    var peakF: Int
-    var extended = false
-}
+/// One logged heat cycle. The type, its file format and the rules for
+/// recording it live in RigKit, where `swift test` covers them.
+typealias SessionEntry = SessionRecord
 
 /// The session history, kept on this phone only.
+///
+/// Finished sessions are in `history.json` in Application Support. The
+/// session in progress is saved beside it every two seconds, so a heat that
+/// is cut short by the app being killed or the link dropping is still logged.
 @MainActor @Observable
 final class SessionLog {
     private(set) var entries: [SessionEntry] = []
-    private var open: SessionEntry?
-    private var wasHeating = false
-    private let key = "rigs.history"
+    /// The session running now, with its heat trace so far. Nil when idle.
+    private(set) var current: SessionEntry?
+    /// True while `current` is waiting for a dropped link to come back.
+    private(set) var currentIsSuspended = false
 
-    init() {
-        if let data = UserDefaults.standard.data(forKey: key),
-           let saved = try? JSONDecoder().decode([SessionEntry].self, from: data) {
-            entries = saved
+    private var recorder = SessionRecorder()
+    private let store: SessionStore
+    private var lastSaved = Date.distantPast
+    private var giveUp: Task<Void, Never>?
+    /// Where version 1 kept the history. Read once, to move it into the file.
+    private static let legacyKey = "rigs.history"
+    private static let limit = 500
+
+    init(store: SessionStore? = nil) {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        self.store = store ?? SessionStore(directory: dir)
+        entries = self.store.load(legacy: UserDefaults.standard.data(forKey: Self.legacyKey))
+        guard var saved = self.store.loadRecorder() else { return }
+        // A session was running when the app last quit.
+        saved.restored()
+        recorder = saved
+        if recorder.canResume(at: .now) {
+            publish()
+            waitForTheRig()
+        } else {
+            finish(recorder.abandon())
+            self.store.saveRecorder(recorder)
         }
     }
 
-    /// Feed every status update. Opens an entry when heating starts and
-    /// closes it when heating stops.
-    func track(heating: Bool, fahrenheit: Int?, details: () -> (targetF: Int?, profile: String?, hold: Int?, extended: Bool)) {
-        let was = wasHeating
-        wasHeating = heating
-        if heating, !was {
-            let d = details()
-            open = SessionEntry(id: UUID(), start: .now, targetF: d.targetF, profile: d.profile, holdSeconds: d.hold, peakF: fahrenheit ?? 0)
-            return
+    /// Feed every status that arrives over a live link.
+    func track(_ reading: SessionRecorder.Reading, at now: Date = .now) {
+        giveUp?.cancel()
+        giveUp = nil
+        let wasOpen = recorder.open != nil
+        finish(recorder.track(reading, at: now))
+        publish()
+        let isOpen = recorder.open != nil
+        if wasOpen != isOpen || (isOpen && now.timeIntervalSince(lastSaved) >= 2) {
+            store.saveRecorder(recorder)
+            lastSaved = now
         }
-        if heating, var entry = open {
-            if let f = fahrenheit, f > entry.peakF { entry.peakF = f }
-            if details().extended { entry.extended = true }
-            open = entry
-            return
-        }
-        if !heating, was, var entry = open {
-            entry.end = .now
-            open = nil
-            // A two-second abort is noise; keep sessions that got warm or ran a while.
-            if entry.peakF >= 200 || entry.end!.timeIntervalSince(entry.start) > 10 {
-                entries = Array(([entry] + entries).prefix(500))
-                save()
-            }
-        }
+    }
+
+    /// The app sent a stop; a session that ends right after is logged as stopped.
+    func stopRequested() {
+        recorder.stopRequested(at: .now)
+    }
+
+    /// The link dropped. A running session waits a while for it to come back,
+    /// then is logged as cut short at the moment it was last seen.
+    func linkLost() {
+        recorder.linkLost()
+        guard recorder.open != nil else { return }
+        publish()
+        store.saveRecorder(recorder)
+        waitForTheRig()
     }
 
     func clear() {
         entries = []
+        UserDefaults.standard.removeObject(forKey: Self.legacyKey)
+        save()
+    }
+
+    private func waitForTheRig() {
+        giveUp?.cancel()
+        giveUp = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(SessionRecorder.resumeWindow + 5))
+            guard !Task.isCancelled, let self else { return }
+            finish(recorder.abandon())
+            publish()
+            store.saveRecorder(recorder)
+        }
+    }
+
+    private func publish() {
+        if current != recorder.open { current = recorder.open }
+        if currentIsSuspended != recorder.suspended { currentIsSuspended = recorder.suspended }
+    }
+
+    private func finish(_ entry: SessionEntry?) {
+        guard let entry else { return }
+        entries = Array(([entry] + entries).prefix(Self.limit))
         save()
     }
 
     private func save() {
-        UserDefaults.standard.set(try? JSONEncoder().encode(entries), forKey: key)
+        do {
+            try store.save(entries)
+        } catch {
+            Diagnostics.shared.record(.error, "saving the session history failed: \(error.localizedDescription)")
+        }
     }
 }

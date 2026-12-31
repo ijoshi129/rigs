@@ -15,6 +15,7 @@ final class AppModel {
     private(set) var mockRig: Switch2Controller?
     private var simulator: Switch2Simulator?
     private(set) var mockConnecting = false
+    private var mockConnect: Task<Void, Never>?
 
     init() {
         #if targetEnvironment(simulator)
@@ -26,6 +27,8 @@ final class AppModel {
         let info = Bundle.main.infoDictionary ?? [:]
         Diagnostics.shared.record(.app, "launch: Rigs \(info["CFBundleShortVersionString"] as? String ?? "?") (\(info["CFBundleVersion"] as? String ?? "?")) on \(Diagnostics.deviceModel)\(mock ? ", simulated rig" : "")")
         bluetooth = mock ? nil : BluetoothManager(log: log)
+        // A Live Activity can outlive the process that was updating it.
+        LiveActivityController.sweepAtLaunch()
         if mock, !ProcessInfo.processInfo.arguments.contains("-fresh") {
             Task { await connectMock() }
         }
@@ -35,6 +38,7 @@ final class AppModel {
     var isSearching: Bool { isMock ? mockConnecting : bluetooth?.isSearching ?? false }
     var isReconnecting: Bool { bluetooth?.isReconnecting ?? false }
     var connectingTo: String? { bluetooth?.connectingTo }
+    var reconnectingTo: String? { bluetooth?.reconnectingTo }
     var error: String? { isMock ? nil : bluetooth?.lastError }
 
     func connect() {
@@ -43,6 +47,7 @@ final class AppModel {
 
     func forget() async {
         if isMock {
+            mockRig?.shutDown()
             await mockRig?.device?.disconnect()
             mockRig = nil
             simulator = nil
@@ -64,17 +69,31 @@ final class AppModel {
         do {
             switch command {
             case .start(let preset):
+                // Checked first: a running heat is never moved to another preset.
+                if rig.isHeating { return "\(rig.name) is already heating." }
                 if let preset, preset != rig.activeIndex {
                     try await rig.perform("Preset") { try await $0.setActivePreset(preset) }
-                    try await waitFor(seconds: 3) { rig.activeIndex == preset }
+                    do {
+                        try await waitFor(seconds: 3) { rig.activeIndex == preset }
+                    } catch {
+                        // Heating the wrong preset would be worse than not heating.
+                        throw RigIntentError("\(rig.name) didn't switch to preset \(preset), so nothing was started.")
+                    }
                 }
-                if rig.isHeating { return "\(rig.name) is already heating." }
-                try await rig.perform("Start") { try await $0.startSession() }
+                try await rig.startAndConfirm()
                 return "Heating \(rig.name) to \(temp(rig.activePreset?.fahrenheit))."
             case .stop:
                 guard rig.isHeating else { return "\(rig.name) isn't heating." }
-                try await rig.perform("Stop") { try await $0.stopSession() }
+                // Returns only once the rig's own status says the heat is off.
+                try await rig.stopAndConfirm()
                 return "Stopped \(rig.name)."
+            case .extend:
+                guard rig.isHeating else { return "\(rig.name) isn't heating, so there is no hold to extend." }
+                let steps = rig.extend
+                guard steps < Switch2.Limits.sessionExtend.upperBound else { return "The hold is already as long as it goes." }
+                try await rig.perform("Extend") { try await $0.extendSession(steps: steps + 1) }
+                try await waitFor(seconds: 3) { rig.extend > steps || !rig.isHeating }
+                return "Added 10 seconds."
             case .preset(let preset):
                 try await rig.perform("Preset") { try await $0.setActivePreset(preset) }
                 try await waitFor(seconds: 3) { rig.activeIndex == preset }
@@ -89,6 +108,10 @@ final class AppModel {
             }
         } catch let e as RigIntentError {
             throw e
+        } catch RigCommandError.stopNotConfirmed {
+            throw RigIntentError("\(rig.name) still reports heating. Use the button on the rig.")
+        } catch RigCommandError.startNotConfirmed {
+            throw RigIntentError("\(rig.name) hasn't confirmed that it is heating. Check the rig.")
         } catch {
             throw RigIntentError("Couldn't reach \(rig.name): \(Switch2Controller.describe(error))")
         }
@@ -115,7 +138,21 @@ final class AppModel {
         }
     }
 
+    /// One simulated rig at a time. Launching with `-intent` used to race the
+    /// launch connect against the intent's own, leaving two rigs feeding one
+    /// session log and the heating one attached to nothing.
     private func connectMock() async {
+        if let inFlight = mockConnect {
+            await inFlight.value
+            return
+        }
+        let task = Task { await makeMock() }
+        mockConnect = task
+        await task.value
+        mockConnect = nil
+    }
+
+    private func makeMock() async {
         mockConnecting = true
         defer { mockConnecting = false }
         let sim = Switch2Simulator()

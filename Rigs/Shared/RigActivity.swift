@@ -14,6 +14,9 @@ struct RigActivityAttributes: ActivityAttributes {
         var holdSeconds: Int
         /// Temperature when the session started, for the heat-up progress.
         var startF: Int?
+        /// How many 10 s extensions the hold already has, 0 to 9. Nil in
+        /// content from before this was sent.
+        var extendSteps: Int? = nil
     }
 
     var rigName: String

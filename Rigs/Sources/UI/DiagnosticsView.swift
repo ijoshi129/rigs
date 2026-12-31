@@ -22,7 +22,7 @@ struct DiagnosticsView: View {
                 ShareLink(item: DiagnosticsFile(model: model), preview: SharePreview("Rigs diagnostics")) {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 16, weight: .medium))
-                        .frame(width: 44, height: 44)
+                        .frame(width: 48, height: 48)
                         .background(Theme.surfaceStrong)
                 }
                 .buttonStyle(.pressable)
@@ -37,28 +37,28 @@ struct DiagnosticsView: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if entries.isEmpty {
                             Text("Nothing yet. Connect to the rig and everything it says shows up here.")
-                                .font(.geist(13)).foregroundStyle(Theme.ink2).padding(.vertical, 16)
+                                .font(.rig(15)).foregroundStyle(Theme.ink2).padding(.vertical, 16)
                         }
                         ForEach(entries) { DiagnosticsRow(entry: $0) }
                     }
-                    .padding(.vertical, 8)
+                    .padding(.top, 8).padding(.bottom, 40)
                 }
                 .overlay(alignment: .bottom) {
                     Text("\(all.count) entries this run · Share sends earlier runs too")
-                        .font(.geist(11)).foregroundStyle(Theme.ink3)
+                        .font(.rig(12)).foregroundStyle(Theme.ink2)
                         .frame(maxWidth: .infinity).padding(.vertical, 8)
-                        .background(Theme.background.opacity(0.94))
+                        .background(Theme.background)
                 }
             }
             .padding(.top, 14)
 
             Button("Clear log") { confirmClear = true }
-                .font(.geist(14)).foregroundStyle(Theme.ink2)
-                .frame(maxWidth: .infinity).frame(height: 44)
+                .font(.rig(15)).foregroundStyle(Theme.ink2)
+                .frame(maxWidth: .infinity).frame(minHeight: 44)
         }
         .padding(.horizontal, 20)
         .padding(.top, 16)
-        .padding(.bottom, 70)
+        .padding(.bottom, 8)
         .background(Theme.background)
         .toolbar(.hidden, for: .navigationBar)
         .confirmationDialog("Clear the diagnostics log?", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -93,7 +93,7 @@ private struct DiagnosticsRow: View {
                 .foregroundStyle(entry.kind == .error ? Theme.error : Theme.ink)
                 .textSelection(.enabled)
         }
-        .font(.system(size: 11, design: .monospaced))
+        .font(.system(size: 12, design: .monospaced))
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 6)
         .overlay(alignment: .bottom) { Theme.line.frame(height: 1) }

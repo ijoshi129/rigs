@@ -39,6 +39,13 @@ struct RigSnapshot: Codable, Equatable {
     }
 }
 
+/// A command went out but the rig's own status never confirmed it.
+enum RigCommandError: Error, Equatable {
+    case startNotConfirmed
+    case stopNotConfirmed
+    case saveNotConfirmed
+}
+
 /// Main-actor view of the Switch 2. Survives reconnects: each new link
 /// attaches a fresh `Switch2Device`, and the screens keep reading from here.
 @MainActor @Observable
@@ -48,12 +55,21 @@ final class Switch2Controller {
     private(set) var connected = false
     let advertisedName: String
     var lastError: String?
+    /// When the newest status arrived over the current link. Nil until the
+    /// rig reports after a connect, so a screen can tell live from remembered.
+    private(set) var lastStatusAt: Date?
+    /// A start was sent and the rig has not yet reported that it is heating.
+    private(set) var isStarting = false
+    /// A stop was sent and the rig has not yet reported that it stopped.
+    private(set) var isStopping = false
 
     private let log: SessionLog
     private let liveActivity = LiveActivityController()
     private var task: Task<Void, Never>?
     private let remembers: Bool
     private var snapshot: RigSnapshot?
+    /// `lastError` is the "start not confirmed" message; cleared if the rig starts after all.
+    private var unconfirmedStart = false
     private static let snapshotKey = "rigs.lastState"
 
     /// `remembers` saves what the rig reports and shows it on the next
@@ -79,6 +95,12 @@ final class Switch2Controller {
         self.device = device
         connected = true
         lastError = nil
+        // The status from the last link is history. Nothing counts as live,
+        // and nothing can be commanded, until this link reports for itself.
+        state.status = nil
+        lastStatusAt = nil
+        isStarting = false
+        isStopping = false
         task = Task { [weak self] in
             for await s in device.updates {
                 guard let self else { return }
@@ -89,7 +111,22 @@ final class Switch2Controller {
 
     func markDisconnected() {
         connected = false
+        isStarting = false
+        isStopping = false
         liveActivity.linkLost()
+        log.linkLost()
+    }
+
+    /// The rig is being forgotten: stop listening and take the Live Activity
+    /// down, since nothing will update it again.
+    func shutDown() {
+        task?.cancel()
+        task = nil
+        connected = false
+        isStarting = false
+        isStopping = false
+        liveActivity.dismiss()
+        log.linkLost()
     }
 
     private func apply(_ s: Switch2.State, from source: Switch2Device) {
@@ -103,11 +140,25 @@ final class Switch2Controller {
         // After a drop the device reports its last state once more; that's
         // stale, so keep the Live Activity on "Reconnecting…".
         guard let status = s.status, connected else { return }
-        liveActivity.update(s, rigName: name)
-        log.track(heating: status.sessionActive, fahrenheit: status.temperatureFahrenheit) {
-            let p = s.activePresetSettings
-            return (p?.fahrenheit, p?.profile?.name, p?.holdSeconds, status.sessionExtend > 0)
+        lastStatusAt = .now
+        if status.sessionActive {
+            isStarting = false
+            if unconfirmedStart { lastError = nil; unconfirmedStart = false }
+        } else {
+            isStopping = false
         }
+        liveActivity.update(s, rigName: name)
+        let p = s.activePresetSettings
+        log.track(.init(
+            heating: status.sessionActive,
+            fahrenheit: status.temperatureFahrenheit,
+            secondsRemaining: status.sessionSecondsRemaining,
+            targetF: p?.fahrenheit,
+            profile: p?.profile?.name,
+            holdSeconds: p?.holdSeconds,
+            preset: Switch2.Limits.userPresets.contains(status.activePreset) ? status.activePreset : nil,
+            extended: status.sessionExtend > 0
+        ))
     }
 
     private func save(_ s: Switch2.State) {
@@ -154,8 +205,75 @@ final class Switch2Controller {
 
     private func note(_ action: String) { Diagnostics.shared.record(.app, action) }
 
-    func startSession() { note("tap: start session"); run("Start") { try await $0.startSession() } }
-    func stopSession() { note("tap: stop session"); run("Stop") { try await $0.stopSession() } }
+    func startSession() {
+        note("tap: start session")
+        Task { try? await startAndConfirm() }
+    }
+
+    func stopSession() {
+        note("tap: stop session")
+        Task { try? await stopAndConfirm() }
+    }
+
+    /// Sends one start and returns once the rig reports that it is heating.
+    /// Never sent twice: a start the rig did not confirm is an error to show,
+    /// not something to retry behind the user's back.
+    func startAndConfirm() async throws {
+        do {
+            guard let device, connected else { throw RigKitError.notConnected }
+            isStarting = true
+            defer { isStarting = false }
+            try await device.startSession()
+            guard try await wait(seconds: 6, on: device, until: { self.isHeating }) else {
+                throw RigCommandError.startNotConfirmed
+            }
+            lastError = nil
+        } catch {
+            unconfirmedStart = error as? RigCommandError == .startNotConfirmed
+            lastError = "Start: \(Self.describe(error))"
+            Diagnostics.shared.record(.error, "Start failed: \(error)")
+            throw error
+        }
+    }
+
+    /// Sends a stop and returns only once the rig itself reports the heat
+    /// off. If it has not after 3 s the stop is sent once more; if it still
+    /// has not, this throws and the screens keep showing it as heating.
+    func stopAndConfirm() async throws {
+        do {
+            guard let device, connected else { throw RigKitError.notConnected }
+            log.stopRequested()
+            isStopping = true
+            defer { isStopping = false }
+            for attempt in 1...2 {
+                try await device.stopSession()
+                // Only a status that says "off" counts. No status at all is not a stop.
+                if try await wait(seconds: 3, on: device, until: { self.status?.sessionActive == false }) {
+                    lastError = nil
+                    return
+                }
+                if attempt == 1 { Diagnostics.shared.record(.error, "stop not confirmed after 3 s; sending it again") }
+            }
+            throw RigCommandError.stopNotConfirmed
+        } catch {
+            lastError = "Stop: \(Self.describe(error))"
+            Diagnostics.shared.record(.error, "Stop failed: \(error)")
+            throw error
+        }
+    }
+
+    /// Polls a condition fed by the rig's status. False on timeout; throws
+    /// if the link drops, because then nothing can confirm anything.
+    private func wait(seconds: Double, on device: Switch2Device, until done: () -> Bool) async throws -> Bool {
+        let deadline = Date.now.addingTimeInterval(seconds)
+        while true {
+            // The link is checked first: after a drop, what `done` reads is history.
+            guard connected, self.device === device else { throw RigKitError.notConnected }
+            if done() { return true }
+            guard Date.now < deadline else { return false }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
     func extend(to steps: Int) { note("tap: extend to \(steps)"); run("Extend") { try await $0.extendSession(steps: steps) } }
     func selectPreset(_ i: Int) { note("tap: preset \(i)"); run("Preset") { try await $0.setActivePreset(i) } }
     func setLightMode(_ code: UInt8) { run("Light mode") { try await $0.setLightMode(code) } }
@@ -177,14 +295,25 @@ final class Switch2Controller {
     }
 
     /// Writes a preset and waits for it, so the editor can show "Saving…".
-    func savePreset(_ p: Switch2.Preset) async {
-        guard let device else { return }
+    /// Returns true only once the rig has reported the preset back with the
+    /// new values; on false, `lastError` says why.
+    /// The preset is written in up to three packets a second apart, so a
+    /// failure part way can leave it half changed on the rig.
+    @discardableResult
+    func savePreset(_ p: Switch2.Preset) async -> Bool {
         do {
+            guard let device, connected else { throw RigKitError.notConnected }
             try await device.savePreset(p)
+            guard await device.confirmPreset(p) else {
+                guard connected, self.device === device else { throw RigKitError.notConnected }
+                throw RigCommandError.saveNotConfirmed
+            }
             lastError = nil
+            return true
         } catch {
             lastError = "Save preset: \(Self.describe(error))"
             Diagnostics.shared.record(.error, "Save preset \(p.index) failed: \(error)")
+            return false
         }
     }
 
@@ -193,6 +322,9 @@ final class Switch2Controller {
         case RigKitError.timeout: "the Switch 2 didn't answer in time."
         case RigKitError.notConnected: "the Switch 2 isn't connected."
         case RigKitError.invalidValue(let v): v
+        case RigCommandError.startNotConfirmed: "the Switch 2 hasn't confirmed that it is heating."
+        case RigCommandError.saveNotConfirmed: "the Switch 2 hasn't confirmed the change. Check the preset on the rig."
+        case RigCommandError.stopNotConfirmed: "the Switch 2 still reports heating. Use the button on the rig."
         default: error.localizedDescription
         }
     }

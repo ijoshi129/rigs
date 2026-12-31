@@ -50,6 +50,12 @@ struct RigShortcuts: AppShortcutsProvider {
             systemImageName: "stop"
         )
         AppShortcut(
+            intent: ExtendSessionIntent(),
+            phrases: ["Add time to \(.applicationName)", "Extend \(.applicationName)"],
+            shortTitle: "Add 10 Seconds",
+            systemImageName: "plus.circle"
+        )
+        AppShortcut(
             intent: SelectPresetIntent(),
             phrases: ["Set \(.applicationName) to \(\.$preset)", "Switch \(.applicationName) to \(\.$preset)"],
             shortTitle: "Set Preset",

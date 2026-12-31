@@ -12,22 +12,43 @@ enum Theme {
     static let sheet = Color(hex: 0x121317)
 
     static let ink = Color.white
-    static let ink2 = Color(hex: 0x8B8E97)
-    static let ink3 = Color(hex: 0x5A5D65)
+    /// Secondary text. 8:1 on the background.
+    static let ink2 = Color(hex: 0xA3A6AF)
+    /// Tertiary text and hints. Still 4.5:1 on the background and on `surface`.
+    static let ink3 = Color(hex: 0x7C7F88)
+    /// Decoration only (ticks, idle rules). Too dim for text.
+    static let faint = Color(hex: 0x3A3D44)
 
     static let accent = Color(hex: 0x00E1ED)
     static let onAccent = Color(hex: 0x04161A)
     static let error = Color(hex: 0xFF7A6B)
+    static let warning = Color(hex: 0xFFC56B)
 
-    /// Color for a temperature: slate when cold, then rust → ember → amber → white-hot.
+    /// Color for a temperature: slate when cold, then rust, ember, amber, white-hot.
     static func heat(_ fahrenheit: Double) -> Color {
-        let stops: [(Double, (Double, Double, Double))] = [
+        ramp(fahrenheit, [
             (100, (74, 84, 105)),
             (300, (122, 46, 18)),
             (450, (232, 118, 43)),
             (580, (255, 197, 107)),
             (700, (255, 243, 214)),
-        ]
+        ])
+    }
+
+    /// The same ramp lifted at the cool end, for numerals: `heat` is too dark
+    /// to read as text below about 400 degrees.
+    static func heatInk(_ fahrenheit: Double) -> Color {
+        ramp(fahrenheit, [
+            (100, (168, 176, 194)),
+            (200, (214, 150, 120)),
+            (300, (226, 116, 66)),
+            (450, (240, 134, 56)),
+            (580, (255, 197, 107)),
+            (700, (255, 243, 214)),
+        ])
+    }
+
+    private static func ramp(_ fahrenheit: Double, _ stops: [(Double, (Double, Double, Double))]) -> Color {
         let f = min(max(fahrenheit, stops.first!.0), stops.last!.0)
         for i in 1..<stops.count where f <= stops[i].0 {
             let (f0, c0) = stops[i - 1], (f1, c1) = stops[i]
@@ -73,8 +94,16 @@ enum GeistWeight {
 }
 
 extension Font {
+    /// Fixed-size Geist. The widgets and the hero numerals use this.
     static func geist(_ size: CGFloat, _ weight: GeistWeight = .regular) -> Font {
         .custom(weight.name, fixedSize: size)
+    }
+
+    /// Geist that follows Dynamic Type, for everything the app reads as text.
+    static func rig(_ size: CGFloat, _ weight: GeistWeight = .regular) -> Font {
+        let style: Font.TextStyle = size <= 12 ? .caption : size <= 14 ? .footnote : size <= 17 ? .body
+            : size <= 22 ? .title3 : size <= 30 ? .title : .largeTitle
+        return .custom(weight.name, size: size, relativeTo: style)
     }
 }
 
@@ -85,9 +114,10 @@ struct SectionLabel: View {
 
     var body: some View {
         Text(text.uppercased())
-            .font(.geist(12))
+            .font(.rig(12, .medium))
             .tracking(1.2)
-            .foregroundStyle(Theme.ink3)
+            .foregroundStyle(Theme.ink2)
+            .accessibilityAddTraits(.isHeader)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
             .padding(.top, 28)

@@ -14,7 +14,8 @@ final class PeripheralTransport: NSObject, BLETransport, CBPeripheralDelegate, @
     private var notifyWaiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private var readWaiters: [UUID: [CheckedContinuation<Data, any Error>]] = [:]
     private var writeWaiters: [UUID: [CheckedContinuation<Void, any Error>]] = [:]
-    private var readyWaiters: [CheckedContinuation<Void, Never>] = []
+    private var readyWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var nextReadyWaiter = 0
     private var discoveryWaiter: CheckedContinuation<Void, any Error>?
     private var pendingServices = 0
     private var alive = true
@@ -32,7 +33,13 @@ final class PeripheralTransport: NSObject, BLETransport, CBPeripheralDelegate, @
     func discover(services: [UUID]) async throws {
         try await withTimeout(.seconds(15)) { [self] in
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
-                lock.withLock { discoveryWaiter = cont }
+                // A link that dropped before discovery began will never call back.
+                let live: Bool = lock.withLock {
+                    guard alive else { return false }
+                    discoveryWaiter = cont
+                    return true
+                }
+                guard live else { return cont.resume(throwing: RigKitError.notConnected) }
                 peripheral.discoverServices(services.map { CBUUID(nsuuid: $0) })
             }
         }
@@ -104,10 +111,18 @@ final class PeripheralTransport: NSObject, BLETransport, CBPeripheralDelegate, @
                 }
             }
         } else {
-            if !peripheral.canSendWriteWithoutResponse {
-                await withCheckedContinuation { (w: CheckedContinuation<Void, Never>) in
-                    lock.withLock { readyWaiters.append(w) }
+            // The "ready" callback can land between the check and the wait,
+            // so each wait is bounded and the check repeated. A write that
+            // cannot go out fails loudly: a Stop must never vanish quietly.
+            var waits = 0
+            while !peripheral.canSendWriteWithoutResponse {
+                guard lock.withLock({ alive }) else { throw RigKitError.notConnected }
+                guard waits < 3 else {
+                    Diagnostics.shared.record(.error, "write not sent: the link never became ready")
+                    throw RigKitError.timeout
                 }
+                await waitUntilReady(for: .seconds(1))
+                waits += 1
             }
             guard lock.withLock({ alive }) else { throw RigKitError.notConnected }
             peripheral.writeValue(data, for: c, type: .withoutResponse)
@@ -126,6 +141,33 @@ final class PeripheralTransport: NSObject, BLETransport, CBPeripheralDelegate, @
         }
     }
 
+    /// Suspends until the peripheral can take another write, the link drops,
+    /// or `limit` passes, whichever is first.
+    private func waitUntilReady(for limit: Duration) async {
+        let id = lock.withLock { () -> Int in
+            nextReadyWaiter += 1
+            return nextReadyWaiter
+        }
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: limit)
+            guard !Task.isCancelled else { return }
+            self?.resumeReady(id)
+        }
+        await withCheckedContinuation { (w: CheckedContinuation<Void, Never>) in
+            let dead: Bool = lock.withLock {
+                guard alive else { return true }
+                readyWaiters[id] = w
+                return false
+            }
+            if dead { w.resume() }
+        }
+        timer.cancel()
+    }
+
+    private func resumeReady(_ id: Int) {
+        lock.withLock { readyWaiters.removeValue(forKey: id) }?.resume()
+    }
+
     func disconnect() async {
         central.cancelPeripheralConnection(peripheral)
     }
@@ -139,7 +181,7 @@ final class PeripheralTransport: NSObject, BLETransport, CBPeripheralDelegate, @
                 writeWaiters.removeAll(); readyWaiters.removeAll(); discoveryWaiter = nil
             }
             return (Array(notifyStreams.values), Array(notifyWaiters.values),
-                    readWaiters.values.flatMap { $0 }, writeWaiters.values.flatMap { $0 }, readyWaiters, discoveryWaiter)
+                    readWaiters.values.flatMap { $0 }, writeWaiters.values.flatMap { $0 }, Array(readyWaiters.values), discoveryWaiter)
         }
         streams.forEach { $0.finish() }
         notifies.forEach { $0.resume(throwing: RigKitError.notConnected) }
@@ -243,7 +285,7 @@ final class PeripheralTransport: NSObject, BLETransport, CBPeripheralDelegate, @
     }
 
     nonisolated func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
-        let ws = lock.withLock { let r = readyWaiters; readyWaiters.removeAll(); return r }
+        let ws = lock.withLock { let r = Array(readyWaiters.values); readyWaiters.removeAll(); return r }
         ws.forEach { $0.resume() }
     }
 }

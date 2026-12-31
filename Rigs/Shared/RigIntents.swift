@@ -14,6 +14,8 @@ enum RigCommand: Sendable {
     case stop
     case preset(Int)
     case status
+    /// Adds 10 seconds to the hold of the session that is running.
+    case extend
 }
 
 @MainActor
@@ -63,9 +65,23 @@ struct StartSessionIntent: LiveActivityIntent {
     }
 }
 
+/// Runs from the Live Activity's "+10 s" button as well as Siri and Shortcuts.
+struct ExtendSessionIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Add 10 Seconds"
+    static let description = IntentDescription("Adds 10 seconds to the hold of the session running on your Switch 2.")
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let reply = try await RigIntentBridge.run(.extend)
+        return .result(dialog: "\(reply)")
+    }
+}
+
 struct StopSessionIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Stop Heating"
-    static let description = IntentDescription("Stops the session running on your Switch 2.")
+    static let description = IntentDescription("Stops the session running on your Switch 2, and waits for the rig to confirm it.")
 
     init() {}
 

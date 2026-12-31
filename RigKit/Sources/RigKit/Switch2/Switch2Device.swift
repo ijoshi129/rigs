@@ -15,8 +15,13 @@ public actor Switch2Device {
     private let continuation: AsyncStream<Switch2.State>.Continuation
 
     private var listener: Task<Void, Never>?
-    private var lastWrite: ContinuousClock.Instant?
+    /// The earliest moment the next write may go out.
+    private var nextWrite: ContinuousClock.Instant?
     private var connected = false
+    /// A stop was sent and the rig has not yet reported the session off.
+    /// The settings packet rewrites every field, so until then no other
+    /// change may carry "session on" from an older status and restart the heat.
+    private var stopPending = false
 
     public init(transport: any BLETransport, characteristics: Switch2.Characteristics = .control) {
         self.transport = transport
@@ -60,6 +65,7 @@ public actor Switch2Device {
 
     private func handle(_ packet: Data) {
         guard let message = Switch2.Message.parse(packet) else { return }
+        if case let .status(s) = message, !s.sessionActive { stopPending = false }
         state.apply(message)
         continuation.yield(state)
     }
@@ -67,33 +73,56 @@ public actor Switch2Device {
     // MARK: Writing
 
     private func send(_ data: Data) async throws {
+        try await send { data }
+    }
+
+    /// Waits for this write's turn, then builds the packet, so it reflects
+    /// the newest status. Each caller reserves its own slot: two commands
+    /// issued together still leave the gap between them.
+    private func send(_ build: () throws -> Data) async throws {
         guard connected else { throw RigKitError.notConnected }
-        if let last = lastWrite {
-            let elapsed = ContinuousClock.now - last
-            if elapsed < Switch2.Limits.writeGap {
-                try await Task.sleep(for: Switch2.Limits.writeGap - elapsed)
-            }
-        }
-        try await transport.write(data, to: characteristics.write, withResponse: false)
-        lastWrite = .now
+        let now = ContinuousClock.now
+        let slot = max(now, nextWrite ?? now)
+        nextWrite = slot + Switch2.Limits.writeGap
+        if slot > now { try await Task.sleep(until: slot, clock: .continuous) }
+        guard connected else { throw RigKitError.notConnected }
+        try await transport.write(try build(), to: characteristics.write, withResponse: false)
     }
 
     /// Current settings block, from the last status packet.
     private func currentSettings() throws -> Switch2.Settings {
         guard let s = state.status else { throw RigKitError.notConnected }
-        return Switch2.Settings(status: s)
+        var settings = Switch2.Settings(status: s)
+        if stopPending { settings.sessionActive = false }
+        return settings
     }
 
     private func updateSettings(_ change: (inout Switch2.Settings) -> Void) async throws {
-        var s = try currentSettings()
-        change(&s)
-        try await send(Switch2.Command.settings(s))
+        _ = try currentSettings()
+        try await send {
+            var s = try currentSettings()
+            change(&s)
+            return try Switch2.Command.settings(s)
+        }
     }
 
     // MARK: Session
 
-    public func startSession() async throws { try await updateSettings { $0.sessionActive = true } }
-    public func stopSession() async throws { try await updateSettings { $0.sessionActive = false } }
+    /// Only this call ever writes "session on" over a status that says off.
+    public func startSession() async throws {
+        stopPending = false
+        try await updateSettings { $0.sessionActive = true }
+    }
+
+    /// The write going out is not the rig stopping: wait for a status with
+    /// `sessionActive == false` before telling anyone it stopped.
+    public func stopSession() async throws {
+        stopPending = true
+        try await updateSettings { $0.sessionActive = false }
+    }
+
+    /// True from a stop being sent until the rig reports the session off.
+    public var isStopPending: Bool { stopPending }
 
     /// Adds `steps` × 10 s to the running hold. 0 to 9.
     public func extendSession(steps: Int) async throws { try await updateSettings { $0.sessionExtend = steps } }
@@ -164,5 +193,29 @@ public actor Switch2Device {
                 try await setHeatingProfile(preset: preset.index, p)
             }
         }
+    }
+
+    /// Whether the rig's own report of this preset carries the values given.
+    /// The curve is not compared. Fields left nil are not checked.
+    public func presetMatches(_ preset: Switch2.Preset) -> Bool {
+        guard state.presets.indices.contains(preset.index) else { return false }
+        let held = state.presets[preset.index]
+        if let f = preset.fahrenheit, held.fahrenheit != f { return false }
+        if let h = preset.holdSeconds, held.holdSeconds != h { return false }
+        if let p = preset.profile, held.profile != p { return false }
+        return true
+    }
+
+    /// Preset writes go out without a response, so a write that left the
+    /// phone is not a preset that changed. The rig reports a preset back
+    /// after it takes one: this waits for that report. False if it has not
+    /// come in time or the link dropped.
+    public func confirmPreset(_ preset: Switch2.Preset, within limit: Duration = .seconds(3)) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while !presetMatches(preset) {
+            guard connected, ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return true
     }
 }

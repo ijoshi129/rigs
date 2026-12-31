@@ -1,13 +1,18 @@
+import RigKit
 import SwiftUI
 
+/// Sessions logged on this phone, plus the counters the rig keeps itself,
+/// so the screen has something true to say before the first logged session.
 struct HistoryView: View {
     @Environment(AppModel.self) private var model
     @Environment(Switch2Controller.self) private var rig
+    @Environment(Navigator.self) private var nav
+    @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(Prefs.units) private var units: Units = .f
     @State private var confirmClear = false
 
     var body: some View {
-        let entries = model.log.entries
+        let entries = DebugLaunch.sampleEntries ?? model.log.entries
         let cal = Calendar.current
         let today = entries.filter { cal.isDateInToday($0.start) }
         let targets = entries.compactMap(\.targetF).sorted()
@@ -16,96 +21,193 @@ struct HistoryView: View {
         let counts = days.map { d in entries.filter { cal.isDate($0.start, inSameDayAs: d) }.count }
         let groups = Dictionary(grouping: entries) { cal.startOfDay(for: $0.start) }.sorted { $0.key > $1.key }
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ScreenHeader(title: "History", subtitle: "Kept on this phone only")
+        Screen {
+            ScreenHeader(title: "History", subtitle: "Kept on this phone only")
 
-                HStack(spacing: 10) {
-                    tile("\(today.count)", "today")
-                    tile(usual.map { "\(formatTemp($0, units))°" } ?? "—", "usual")
-                    tile(rig.state.analytics.totalHeatingCycles.map { $0.formatted() } ?? "—", "on the rig")
-                }
-
-                HStack {
-                    Text("This week")
-                    Spacer()
-                    Text("\(counts.reduce(0, +)) sessions").monospacedDigit()
-                }
-                .font(.geist(13)).foregroundStyle(Theme.ink2).padding(.top, 22).padding(.horizontal, 4)
-
-                let maxCount = max(1, counts.max() ?? 1)
-                HStack(alignment: .bottom, spacing: 10) {
-                    ForEach(Array(counts.enumerated()), id: \.offset) { i, c in
-                        VStack(spacing: 6) {
-                            Rectangle()
-                                .fill(i == 6 ? Theme.ink : Theme.line)
-                                .frame(height: max(6, CGFloat(c) / CGFloat(maxCount) * 60))
-                            Text(days[i].formatted(.dateTime.weekday(.narrow))).font(.geist(11)).foregroundStyle(Theme.ink3)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                }
-                .frame(height: 84, alignment: .bottom)
-                .padding(.top, 10)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Sessions per day this week: \(counts.map(String.init).joined(separator: ", "))")
-
-                if entries.isEmpty {
-                    Surface {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("No sessions yet").font(.geist(15, .medium))
-                            Text("Each heat cycle you run from here gets logged, with its peak temperature.").font(.geist(13)).foregroundStyle(Theme.ink2)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 18)
-                    }
-                    .padding(.top, 24)
-                } else {
-                    ForEach(groups, id: \.key) { day, items in
-                        SectionLabel(cal.isDateInToday(day) ? "Today" : day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
-                        Surface {
-                            ForEach(Array(items.enumerated()), id: \.element.id) { i, e in
-                                HStack(spacing: 12) {
-                                    Text(e.start.formatted(date: .omitted, time: .shortened)).font(.geist(13)).foregroundStyle(Theme.ink2).frame(width: 66, alignment: .leading)
-                                    Text(e.targetF.map { "\(formatTemp($0, units))°" } ?? "—").font(.geist(24, .light)).monospacedDigit().frame(width: 64, alignment: .leading)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(e.profile ?? "Session").font(.geist(15))
-                                        Text([e.holdSeconds.map { "\($0) s hold" }, e.peakF > 0 ? "peaked \(formatTemp(e.peakF, units))°" : nil, e.extended ? "extended" : nil].compactMap { $0 }.joined(separator: " · "))
-                                            .font(.geist(12)).foregroundStyle(Theme.ink2)
-                                    }
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.vertical, 12)
-                                .overlay(alignment: .bottom) { if i < items.count - 1 { Theme.line.frame(height: 1) } }
-                            }
-                        }
-                    }
-                    Button("Clear history") { confirmClear = true }
-                        .font(.geist(13)).foregroundStyle(Theme.ink2).underline().padding(.top, 22).padding(.horizontal, 4)
-                }
-
-                Text("The rig's lifetime counter is read from the device. The session log is yours and never leaves the phone.")
-                    .font(.geist(12)).foregroundStyle(Theme.ink3).padding(.top, 18).padding(.horizontal, 4)
+            if entries.isEmpty {
+                empty
+            } else {
+                tiles([("\(today.count)", "today"), ("\(counts.reduce(0, +))", "last 7 days"), (usual.map { "\(tempText($0, units))°" } ?? "--", "usual")])
+                week(days: days, counts: counts)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 16)
-            .padding(.bottom, 100)
+
+            if entries.isEmpty { lifetime }
+
+            if !entries.isEmpty {
+                ForEach(groups, id: \.key) { day, items in
+                    SectionLabel(cal.isDateInToday(day) ? "Today" : cal.isDateInYesterday(day) ? "Yesterday" : day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
+                    Surface {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { i, e in
+                            entryRow(e, last: i == items.count - 1)
+                        }
+                    }
+                }
+                Button { confirmClear = true } label: {
+                    Text("Clear history").font(.rig(15)).foregroundStyle(Theme.ink2).underline()
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.pressable)
+                .padding(.top, 14).padding(.horizontal, 4)
+                lifetime
+            }
         }
-        .background(Theme.background)
-        .toolbar(.hidden, for: .navigationBar)
         .confirmationDialog("Clear the whole history on this phone?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear history", role: .destructive) { model.log.clear() }
+        } message: {
+            Text("The rig's own counters stay as they are.")
         }
     }
 
-    private func tile(_ n: String, _ label: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(n).font(.geist(40, .light)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-            Text(label).font(.geist(12)).foregroundStyle(Theme.ink2)
+    // MARK: Pieces
+
+    private var empty: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Image(systemName: "flame").font(.system(size: 26, weight: .light)).foregroundStyle(Theme.accent)
+                .accessibilityHidden(true)
+            Text("No sessions logged yet").font(.rig(22, .light)).tracking(-0.3).padding(.top, 16)
+            Text("Run a heat from the Session tab and it shows up here with its temperature trace, peak and hold time.")
+                .font(.rig(15)).foregroundStyle(Theme.ink2).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+            SmallButton(title: "Go to Session") { nav.tab = .session }.padding(.top, 18)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+        .background(Theme.surface)
+        .overlay(alignment: .leading) { Theme.accent.frame(width: 2) }
+        .overlay(Rectangle().strokeBorder(Theme.line, lineWidth: 1))
+    }
+
+    private func tiles(_ items: [(String, String)]) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            ForEach(items, id: \.1) { n, label in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(n).font(.geist(40, .light)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                    Text(label).font(.rig(13)).foregroundStyle(Theme.ink2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(Theme.surface)
+                .overlay(Rectangle().strokeBorder(Theme.line, lineWidth: 1))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(label): \(n)")
+            }
+        }
+    }
+
+    private func week(days: [Date], counts: [Int]) -> some View {
+        let maxCount = max(1, counts.max() ?? 1)
+        return HStack(alignment: .bottom, spacing: 8) {
+            ForEach(Array(counts.enumerated()), id: \.offset) { i, c in
+                VStack(spacing: 6) {
+                    Text(c > 0 ? "\(c)" : " ").font(.geist(13)).monospacedDigit().foregroundStyle(i == 6 ? Theme.ink : Theme.ink2)
+                    Rectangle()
+                        .fill(c == 0 ? Theme.faint.opacity(0.6) : i == 6 ? Theme.accent : Theme.ink2)
+                        .frame(height: c == 0 ? 2 : max(8, CGFloat(c) / CGFloat(maxCount) * 64))
+                    Text(days[i].formatted(.dateTime.weekday(.narrow))).font(.geist(12, i == 6 ? .medium : .regular))
+                        .foregroundStyle(i == 6 ? Theme.ink : Theme.ink2)
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .frame(height: 112, alignment: .bottom)
         .padding(.horizontal, 14).padding(.vertical, 14)
         .background(Theme.surface)
         .overlay(Rectangle().strokeBorder(Theme.line, lineWidth: 1))
+        .padding(.top, 8)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Sessions per day, last 7 days")
+        .accessibilityValue(zip(days, counts).map { "\($0.formatted(.dateTime.weekday(.wide))) \($1)" }.joined(separator: ", "))
+    }
+
+    /// Counters read from the rig. They cover every session, not just the ones run from this phone.
+    @ViewBuilder private var lifetime: some View {
+        let a = Self.analytics(rig)
+        let favorite = [a.favoriteHeatingProfile?.name, a.favoriteHoldTime.map { "\($0) s hold" }].compactMap { $0 }.joined(separator: " · ")
+        let items: [(String, String)] = [
+            a.totalHeatingCycles.map { ($0.formatted(), "heats, all time") },
+            a.mostCyclesInADay.map { ("\($0)", "most in a day") },
+            a.favoriteTempF.map { ("\(tempText($0, units))°", "favorite") },
+            a.totalChargeCycles.map { ($0.formatted(), "charges") },
+        ].compactMap { $0 }
+        if !items.isEmpty {
+            SectionLabel("On the rig")
+            VStack(spacing: 8) {
+                tiles(Array(items.prefix(2)))
+                if items.count > 2 { tiles(Array(items.dropFirst(2))) }
+            }
+            if !favorite.isEmpty {
+                Surface {
+                    Row(title: "Favorite profile", last: true, stacks: false) {
+                        Text(favorite).font(.rig(15)).foregroundStyle(Theme.ink2)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                .padding(.top, 8)
+            }
+            Footnote("Counted by the rig itself, across every phone and its own buttons.")
+        }
+    }
+
+    private static func analytics(_ rig: Switch2Controller) -> Switch2.Analytics {
+        var a = rig.state.analytics
+        #if DEBUG
+        // The simulated rig's lifetime packet doesn't parse, so `-history` fills these in for screenshots.
+        if DebugLaunch.history != nil, a.totalHeatingCycles == nil {
+            a.totalHeatingCycles = 1284; a.mostCyclesInADay = 9; a.favoriteTempF = 500
+            a.totalChargeCycles = 48; a.favoriteHeatingProfile = .descent; a.favoriteHoldTime = 30
+        }
+        #endif
+        return a
+    }
+
+    private func entryRow(_ e: SessionEntry, last: Bool) -> some View {
+        // Only what is certain gets a label. A session that simply ran is left unmarked.
+        let how: (text: String, color: Color)? = switch e.ending {
+        case .stopped: ("Stopped", Theme.ink2)
+        case .early: ("Ended early", Theme.ink2)
+        case .linkLost: ("Link lost", Theme.warning)
+        case .completed, nil: nil
+        }
+        let facts = [
+            e.duration.map { clockText(Int($0.rounded())) },
+            e.holdSeconds.map { "\($0) s hold" + (e.extended ? ", extended" : "") },
+            e.peakF > 0 ? "peak \(tempText(e.peakF, units))°" : nil,
+            e.heatUpSeconds.map { "\($0) s to heat" },
+            e.joinedLate ? "joined part way" : nil,
+        ].compactMap { $0 }.joined(separator: " · ")
+        let time = e.start.formatted(date: .omitted, time: .shortened)
+        return HStack(spacing: 12) {
+            Theme.heat(Double(e.targetF ?? 100)).frame(width: 3).frame(minHeight: 34)
+            Text(e.targetF.map { "\(tempText($0, units))°" } ?? "--").font(.geist(26, .light)).monospacedDigit().frame(minWidth: 62, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { title(e); if let how { tag(how.text, how.color) } }
+                    VStack(alignment: .leading, spacing: 4) { title(e); if let how { tag(how.text, how.color) } }
+                }
+                if !facts.isEmpty {
+                    Text(facts).font(.rig(13)).foregroundStyle(Theme.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: 6) {
+                if e.trace.count > 1, !typeSize.isAccessibilitySize { TraceSparkline(entry: e) }
+                Text(time).font(.rig(13)).foregroundStyle(Theme.ink2).monospacedDigit().lineLimit(1).fixedSize()
+            }
+        }
+        .padding(.vertical, 12)
+        .overlay(alignment: .bottom) { if !last { Theme.line.frame(height: 1) } }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(time), \(tempText(e.targetF, units)) degrees, \(e.profile ?? "session")")
+        .accessibilityValue([how?.text, facts].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    private func title(_ e: SessionEntry) -> some View {
+        Text(e.profile ?? "Session").font(.rig(16)).lineLimit(1).fixedSize()
+    }
+
+    private func tag(_ text: String, _ color: Color) -> some View {
+        Text(text).font(.rig(12, .medium)).foregroundStyle(color).lineLimit(1).fixedSize()
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .overlay(Rectangle().strokeBorder(color.opacity(0.5), lineWidth: 1))
     }
 }

@@ -16,6 +16,26 @@ struct StartHeatingControl: ControlWidget {
     }
 }
 
+/// Starts a session at one chosen preset: pick it when adding the control.
+struct HeatPresetControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        AppIntentControlConfiguration(kind: "org.monklabs.rigsapp.heatPreset", intent: HeatPresetConfiguration.self) { config in
+            ControlWidgetButton(action: StartSessionIntent(preset: config.preset)) {
+                Label("Heat Preset \(config.preset.rawValue)", systemImage: "flame.fill")
+            }
+        }
+        .displayName("Heat a Preset")
+        .description("Switches your Switch 2 to a preset and starts a session.")
+    }
+}
+
+struct HeatPresetConfiguration: ControlConfigurationIntent {
+    static let title: LocalizedStringResource = "Preset to Heat"
+
+    @Parameter(title: "Preset", default: .one)
+    var preset: PresetSlot
+}
+
 struct StopHeatingControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "org.monklabs.rigsapp.stop") {

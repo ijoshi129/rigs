@@ -30,19 +30,55 @@ public enum RigKitError: Error, Sendable, Equatable {
 }
 
 /// Runs `body` and throws `RigKitError.timeout` if it has not finished in time.
+///
+/// The timeout fires even when `body` ignores cancellation, as a continuation
+/// waiting on a Bluetooth callback does. The body is cancelled and left to
+/// finish on its own; whoever owns what it waits on must still resume it.
 public func withTimeout<T: Sendable>(
     _ duration: Duration,
     _ body: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask { try await body() }
-        group.addTask {
-            try await Task.sleep(for: duration)
-            throw RigKitError.timeout
+    let race = TimeoutRace<T>()
+    let work = Task {
+        do { race.finish(.success(try await body())) } catch { race.finish(.failure(error)) }
+    }
+    let timer = Task {
+        do { try await Task.sleep(for: duration) } catch { return }
+        race.finish(.failure(RigKitError.timeout))
+        work.cancel()
+    }
+    defer { timer.cancel() }
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { race.wait($0) }
+    } onCancel: {
+        work.cancel()
+        race.finish(.failure(CancellationError()))
+    }
+}
+
+/// First result wins; the waiter is resumed exactly once.
+private final class TimeoutRace<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<T, any Error>?
+    private var waiter: CheckedContinuation<T, any Error>?
+
+    func finish(_ r: Result<T, any Error>) {
+        let w: CheckedContinuation<T, any Error>? = lock.withLock {
+            guard result == nil else { return nil }
+            result = r
+            defer { waiter = nil }
+            return waiter
         }
-        let result = try await group.next()!
-        group.cancelAll()
-        return result
+        w?.resume(with: r)
+    }
+
+    func wait(_ c: CheckedContinuation<T, any Error>) {
+        let r: Result<T, any Error>? = lock.withLock {
+            if let result { return result }
+            waiter = c
+            return nil
+        }
+        if let r { c.resume(with: r) }
     }
 }
 

@@ -16,6 +16,10 @@ struct DiscoveredPeripheral: Identifiable, Equatable, Sendable {
 /// remembered, and a pending `connect` is always outstanding while it is out
 /// of range or off, so it reattaches on its own with no timeout. CoreBluetooth
 /// callbacks arrive on the main queue and hop onto the main actor.
+///
+/// There is one connect attempt at a time. Each takes a token from `gate`;
+/// a newer attempt, a cancel, or Bluetooth going away makes the token stale,
+/// and a stale attempt stops without touching the state its successor owns.
 @MainActor @Observable
 final class BluetoothManager: NSObject {
     private(set) var bluetoothState: CBManagerState = .unknown
@@ -33,7 +37,10 @@ final class BluetoothManager: NSObject {
     private var central: CBCentralManager!
     private var transport: PeripheralTransport?
     private var peripheral: CBPeripheral?
-    private var connectWaiter: CheckedContinuation<Void, any Error>?
+    /// The one caller waiting for `didConnect`, and the attempt tokens.
+    private let gate = ConnectGate()
+    /// True from the start of an attempt until it succeeds, fails or is dropped.
+    private var settingUp = false
     private var searchTimeout: Task<Void, Never>?
     private var listAll = false
     private var forgotten = false
@@ -49,6 +56,8 @@ final class BluetoothManager: NSObject {
 
     var isReady: Bool { bluetoothState == .poweredOn }
     var hasRemembered: Bool { rememberedID != nil }
+    /// The rig's name while a background reconnect is waiting for it.
+    var reconnectingTo: String? { isReconnecting ? peripheral?.name ?? "your rig" : nil }
 
     private var rememberedID: UUID? {
         get { UserDefaults.standard.string(forKey: rememberedKey).flatMap(UUID.init(uuidString:)) }
@@ -67,12 +76,20 @@ final class BluetoothManager: NSObject {
                 : "Bluetooth is off. Turn it on in Control Center."
             return
         }
-        // A second tap while the link opens would start a scan nobody stops.
-        guard connectingTo == nil, transport == nil else {
+        // A second tap while a tapped connect opens would start a scan nobody stops.
+        guard connectingTo == nil else {
             diag.record(.app, "search ignored: already connecting")
             return
         }
-        stopSearch()
+        // A background reconnect can wait forever; a tap means "try now".
+        if isReconnecting, controller?.connected != true {
+            diag.record(.ble, "cancelling the background reconnect for a fresh scan")
+            dropAttempt()
+        } else if transport != nil {
+            diag.record(.app, "search ignored: already connected")
+            return
+        }
+        endScan()
         nearby.removeAll()
         listAll = everything
         isSearching = true
@@ -85,17 +102,27 @@ final class BluetoothManager: NSObject {
             searchTimeout = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(15))
                 guard !Task.isCancelled, let self, isSearching else { return }
-                stopSearch()
+                endScan()
                 diag.record(.error, "scan timed out after 15 s with no Switch 2")
                 lastError = "No Switch 2 found. Is it on, with pairing turned on?"
+                // The scan replaced the background reconnect; put it back so
+                // a remembered rig still reattaches when it turns up.
+                reconnectRemembered()
             }
         }
     }
 
+    /// Stops a scan. A remembered rig goes back to being waited for.
     func stopSearch() {
+        endScan()
+        reconnectRemembered()
+    }
+
+    private func endScan() {
         searchTimeout?.cancel()
+        searchTimeout = nil
         if isSearching {
-            central.stopScan()
+            if isReady { central.stopScan() }
             diag.record(.ble, "scan stopped")
         }
         isSearching = false
@@ -103,20 +130,41 @@ final class BluetoothManager: NSObject {
 
     /// Connects to a peripheral picked from the `nearby` list.
     func connect(to id: UUID) {
-        stopSearch()
-        guard let p = central.retrievePeripherals(withIdentifiers: [id]).first else { return }
-        Task { await connectAndSetUp(p, userInitiated: true) }
+        guard isReady, connectingTo == nil, controller?.connected != true else {
+            diag.record(.app, "connect ignored: already connecting or connected")
+            return
+        }
+        endScan()
+        guard let p = central.retrievePeripherals(withIdentifiers: [id]).first else {
+            reconnectRemembered()
+            return
+        }
+        startConnect(p, userInitiated: true)
     }
 
     // MARK: Reconnecting
 
-    /// Called when Bluetooth powers on, and after every unexpected drop.
+    /// Called when Bluetooth powers on, after every unexpected drop, and
+    /// whenever a scan or a tapped connect ends with nothing connected.
     private func reconnectRemembered() {
-        guard isReady, !forgotten, let id = rememberedID, transport == nil,
+        guard isReady, !forgotten, !isSearching, !settingUp, connectingTo == nil, transport == nil,
+              let id = rememberedID,
               let p = central.retrievePeripherals(withIdentifiers: [id]).first else { return }
-        isReconnecting = true
         diag.record(.ble, "reconnecting to remembered rig \(Self.short(id))")
-        Task { await connectAndSetUp(p, userInitiated: false) }
+        startConnect(p, userInitiated: false)
+    }
+
+    /// Ends the attempt in flight, if any, and closes its half-open link.
+    /// Whoever was waiting for the link is resumed, never left hanging.
+    private func dropAttempt() {
+        gate.cancel()
+        settingUp = false
+        isReconnecting = false
+        connectingTo = nil
+        if let p = peripheral, isReady { central.cancelPeripheralConnection(p) }
+        transport?.linkDropped()
+        transport = nil
+        peripheral = nil
     }
 
     /// Forgets the rig: disconnects and stops reconnecting.
@@ -125,38 +173,45 @@ final class BluetoothManager: NSObject {
         diag.record(.app, "rig forgotten")
         rememberedID = nil
         Switch2Controller.forgetSnapshot()
-        stopSearch()
-        isReconnecting = false
-        if let p = peripheral { central.cancelPeripheralConnection(p) }
-        await controller?.device?.disconnect()
+        endScan()
+        let ctl = controller
         controller = nil
-        transport = nil
-        peripheral = nil
+        ctl?.shutDown()
+        let device = ctl?.device
+        dropAttempt()
+        await device?.disconnect()
     }
 
     // MARK: Connection
 
-    private func connectAndSetUp(_ p: CBPeripheral, userInitiated: Bool) async {
+    /// Starts the one connect attempt. The token is taken here, before any
+    /// suspension, so nothing can slip in between deciding and connecting.
+    private func startConnect(_ p: CBPeripheral, userInitiated: Bool) {
+        if settingUp || transport != nil {
+            dropAttempt()
+            controller?.markDisconnected()
+        }
+        let token = gate.begin()
+        settingUp = true
         peripheral = p
-        if userInitiated { connectingTo = p.name ?? "your rig" }
-        defer { connectingTo = nil }
+        isReconnecting = !userInitiated
+        connectingTo = userInitiated ? p.name ?? "your rig" : nil
         diag.record(.ble, "connecting to \(p.name ?? "unnamed") \(Self.short(p.identifier))\(userInitiated ? "" : " (background)")")
         let t = PeripheralTransport(peripheral: p, central: central)
         transport = t
+        Task { await setUp(p, t, token: token, userInitiated: userInitiated) }
+    }
+
+    private func setUp(_ p: CBPeripheral, _ t: PeripheralTransport, token: Int, userInitiated: Bool) async {
         do {
             // A user-initiated connect gives up after 20 s; a reconnect waits for as long as it takes.
-            let timeout = userInitiated ? Task { [weak self] in
-                try? await Task.sleep(for: .seconds(20))
-                guard !Task.isCancelled else { return }
-                self?.abandonConnect()
-            } : nil
-            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
-                connectWaiter = c
+            try await gate.wait(token, timeout: userInitiated ? .seconds(20) : nil) {
                 central.connect(p, options: nil)
             }
-            timeout?.cancel()
+            try check(token)
 
             try await t.discover(services: Switch2.UUIDs.optionalServices)
+            try check(token)
             diag.record(.ble, t.discoveredSummary())
             guard let chars = Switch2.Characteristics.all.first(where: { t.hasCharacteristic($0.notify) && t.hasCharacteristic($0.write) }) else {
                 throw RigKitError.unsupported("This doesn't look like a Switch 2: none of its Bluetooth services match.")
@@ -167,29 +222,66 @@ final class BluetoothManager: NSObject {
             ctl.attach(device)
             controller = ctl
             try await device.connect()
+            try check(token)
             rememberedID = p.identifier
+            settingUp = false
             isReconnecting = false
+            connectingTo = nil
             lastError = nil
             diag.record(.ble, "set up; waiting for the rig's state dump")
         } catch {
+            // Superseded by a newer attempt, a cancel, or Bluetooth going
+            // away: whoever did that owns the state now.
+            guard gate.isCurrent(token) else { return }
             diag.record(.error, "connect failed: \(error)")
-            transport = nil
-            if userInitiated {
-                central.cancelPeripheralConnection(p)
-                lastError = describe(error)
-            } else {
-                // Keep trying in the background.
-                try? await Task.sleep(for: .seconds(3))
-                reconnectRemembered()
-            }
+            settingUp = false
+            connectingTo = nil
+            // Don't leave a half-set-up link open; the retry starts clean.
+            // This also resumes anything still waiting on the dead transport.
+            t.linkDropped()
+            if transport === t { transport = nil }
+            controller?.markDisconnected()
+            if isReady { central.cancelPeripheralConnection(p) }
+            if userInitiated { lastError = describe(error) }
+            // Keep trying in the background; after a tapped connect that
+            // means going back to waiting for the remembered rig, if any.
+            try? await Task.sleep(for: .seconds(userInitiated ? 1 : 3))
+            guard gate.isCurrent(token) else { return }
+            reconnectRemembered()
         }
     }
 
-    private func abandonConnect() {
-        guard let c = connectWaiter else { return }
-        connectWaiter = nil
-        if let p = peripheral { central.cancelPeripheralConnection(p) }
-        c.resume(throwing: RigKitError.timeout)
+    private func check(_ token: Int) throws {
+        guard gate.isCurrent(token) else { throw CancellationError() }
+    }
+
+    /// The link is gone: fail everything waiting on it and say so.
+    private func linkDown() {
+        transport?.linkDropped()
+        transport = nil
+        controller?.markDisconnected()
+        // An attempt still setting up notices through its transport and
+        // retries by itself; an established link starts a reconnect here.
+        if !settingUp {
+            peripheral = nil
+            reconnectRemembered()
+        }
+    }
+
+    /// Bluetooth was switched off or reset. CoreBluetooth drops every link
+    /// and every pending connect without a callback, so clean up here or
+    /// nothing would ever reconnect when it comes back.
+    private func bluetoothWentAway() {
+        let wasBusy = isSearching || connectingTo != nil
+        if settingUp || transport != nil || wasBusy {
+            diag.record(.ble, "Bluetooth went away; dropping the link")
+        }
+        searchTimeout?.cancel()
+        searchTimeout = nil
+        isSearching = false
+        dropAttempt()
+        controller?.markDisconnected()
+        if wasBusy { lastError = "Bluetooth is off. Turn it on in Control Center." }
     }
 
     private static func short(_ id: UUID) -> String { String(id.uuidString.prefix(8)) }
@@ -233,7 +325,7 @@ extension BluetoothManager: CBCentralManagerDelegate {
             if state == .poweredOn {
                 reconnectRemembered()
             } else {
-                isSearching = false
+                bluetoothWentAway()
             }
         }
     }
@@ -258,39 +350,63 @@ extension BluetoothManager: CBCentralManagerDelegate {
                     nearby.sort { ($0.looksLikeSwitch2 ? 1 : 0, $0.rssi) > ($1.looksLikeSwitch2 ? 1 : 0, $1.rssi) }
                 }
             } else if match, let p = self.central.retrievePeripherals(withIdentifiers: [id]).first {
-                stopSearch()
-                Task { await connectAndSetUp(p, userInitiated: true) }
+                endScan()
+                startConnect(p, userInitiated: true)
             }
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        let id = peripheral.identifier
         MainActor.assumeIsolated {
+            guard id == self.peripheral?.identifier else {
+                // A connect that finished after it was given up on. The rig
+                // takes one connection at a time, so don't sit on it.
+                diag.record(.ble, "link up for \(Self.short(id)), which nobody is waiting for; closing it")
+                if let stray = self.central.retrievePeripherals(withIdentifiers: [id]).first {
+                    self.central.cancelPeripheralConnection(stray)
+                }
+                return
+            }
             diag.record(.ble, "link up")
-            connectWaiter?.resume()
-            connectWaiter = nil
+            gate.open()
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: (any Error)?) {
         let reason = error.map { "\($0.localizedDescription)" } ?? "no reason given"
+        let id = peripheral.identifier
         MainActor.assumeIsolated {
             diag.record(.error, "failed to connect: \(reason)")
-            connectWaiter?.resume(throwing: error ?? RigKitError.notConnected)
-            connectWaiter = nil
+            guard id == self.peripheral?.identifier else { return }
+            gate.fail(error ?? RigKitError.notConnected)
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: (any Error)?) {
         let reason = error.map { "\($0.localizedDescription)" } ?? "clean disconnect"
+        let clean = error == nil
+        let id = peripheral.identifier
         MainActor.assumeIsolated {
-            diag.record(error == nil ? .ble : .error, "link down: \(reason)")
-            transport?.linkDropped()
-            transport = nil
-            connectWaiter?.resume(throwing: RigKitError.notConnected)
-            connectWaiter = nil
-            controller?.markDisconnected()
-            if !forgotten { reconnectRemembered() }
+            // While a connect is waiting, this is the echo of a cancelled
+            // link, not the one being opened; a failed open reports didFailToConnect.
+            guard !gate.isWaiting else {
+                diag.record(.ble, "ignored stale disconnect: \(reason)")
+                return
+            }
+            // A disconnect with no error is one this app asked for. If it
+            // arrives while a new link is being set up, it is the echo of
+            // the cancel that came before it, not the new link dropping.
+            if settingUp, clean {
+                diag.record(.ble, "ignored the echo of an earlier cancel during setup")
+                return
+            }
+            if let ours = self.peripheral?.identifier, ours != id {
+                diag.record(.ble, "ignored disconnect of another device \(Self.short(id))")
+                return
+            }
+            diag.record(clean ? .ble : .error, "link down: \(reason)")
+            linkDown()
         }
     }
 }
