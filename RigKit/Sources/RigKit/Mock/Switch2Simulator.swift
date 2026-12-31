@@ -89,7 +89,7 @@ public final class Switch2Simulator: @unchecked Sendable {
     }
 
     private func applySettings(_ d: Data) {
-        let wasActive = lock.withLock { settings.sessionActive }
+        let (wasActive, extendBefore) = lock.withLock { (settings.sessionActive, settings.sessionExtend) }
         lock.withLock {
             settings.activePreset = Int(d.byte(3))
             settings.lightMode = d.byte(6)
@@ -99,7 +99,8 @@ public final class Switch2Simulator: @unchecked Sendable {
             settings.hapticFeedback = d.byte(11) == Switch2.flagOn
             settings.sessionExtend = Int(d.byte(12))
             settings.brightness = Int(d.byte(13))
-            if settings.sessionActive, settings.sessionExtend > 0 { sessionRemaining += settings.sessionExtend * 10 }
+            // The packet says how much is added in all, so only the difference counts.
+            if wasActive, settings.sessionActive { sessionRemaining = max(1, sessionRemaining + (settings.sessionExtend - extendBefore) * 10) }
         }
         let nowActive = lock.withLock { settings.sessionActive }
         if nowActive, !wasActive { startHeating() } else if !nowActive, wasActive { stopHeating() }

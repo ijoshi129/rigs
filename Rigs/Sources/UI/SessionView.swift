@@ -375,8 +375,8 @@ struct SessionView: View {
                 .accessibilityLabel("\(d.holdTotal) seconds")
             }
             Spacer(minLength: 0)
-            holdButton("− 10 s", "Remove 10 seconds", enabled: d.extend > 0) { rig.extend(to: d.extend - 1) }
-            holdButton("+ 10 s", "Add 10 seconds", enabled: d.extend < 9) { rig.extend(to: d.extend + 1) }
+            holdButton("− 10 s", "Remove 10 seconds", enabled: d.extend > 0 && d.secondsLeft > 12) { rig.addTime(-1) }
+            holdButton("+ 10 s", "Add 10 seconds", enabled: d.extend < d.maxExtend) { rig.addTime(1) }
         }
         .sensoryFeedback(.increase, trigger: d.extend)
     }

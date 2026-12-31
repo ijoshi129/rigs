@@ -294,6 +294,67 @@ private func elapsed(_ body: () async throws -> Void) async rethrows -> Duration
         await dev.disconnect()
     }
 
+    /// The status that comes next may not have the added time in it yet.
+    @Test func aSettingRightAfterAddingTimeKeepsTheTime() async throws {
+        let (dev, transport, writes) = try await Self.rig()       // reports 1 step throughout
+        try await Self.report(true, left: 20, dev, transport)
+        try await dev.extendSession(steps: 3)
+        try await Self.report(true, left: 19, dev, transport)
+        try await dev.setBrightness(40)
+        #expect(writes.get().map { $0.byte(12) } == [3, 3])
+        #expect(writes.get()[1].byte(13) == 40)
+        await dev.disconnect()
+    }
+
+    @Test func aStartDoesNotCarryTheLastSessionsAddedTime() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(false, dev, transport)              // still says 1 step
+        try await dev.startSession()
+        #expect(writes.get()[0].byte(12) == 0 && Self.sessionOn(writes.get()[0]))
+        await dev.disconnect()
+    }
+
+    /// A shift made on the rig or in the official app survives a change made here.
+    @Test func addingTimeLeavesTheTemperatureShiftAndLightsAlone() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        transport.emit(Data([169, 20, 246, 3, 0, 0, 36, 170, 15, 14, 1, 244, 15, 20, 170, 0, 87, 0, 60, 169]), on: Self.notify)
+        try await withTimeout(.seconds(5)) { while await dev.state.status == nil { try await Task.sleep(for: .milliseconds(5)) } }
+        #expect(await dev.state.status?.temperatureShift == -10)
+        try await dev.extendSession(steps: 1)
+        let d = writes.get()[0]
+        #expect(d.byte(12) == 1 && d.byte(14) == 246 && d.byte(6) == 36)
+        await dev.disconnect()
+    }
+
+    /// The official app stops adding at 90 seconds in all.
+    @Test func addedTimeStopsAtNinetySeconds() {
+        #expect(Switch2.Limits.extendSteps(hold: 30) == 6)
+        #expect(Switch2.Limits.extendSteps(hold: 70) == 2)
+        #expect(Switch2.Limits.extendSteps(hold: 85) == 0)
+        #expect(Switch2.Limits.extendSteps(hold: 90) == 0)
+        #expect(Switch2.Limits.extendSteps(hold: 5) == 8)
+    }
+
+    /// Two taps and then one back, against the simulated rig's own timer.
+    @Test func addedTimeIsATotalOnTheRig() async throws {
+        let sim = Switch2Simulator()
+        let dev = Switch2Device(transport: sim.transport)
+        try await dev.connect()
+        try await dev.startSession()
+        @Sendable func left() async -> Int { await dev.state.status?.sessionSecondsRemaining ?? 0 }
+        try await withTimeout(.seconds(10)) { while await left() < 30 { try await Task.sleep(for: .milliseconds(5)) } }
+        try await dev.extendSession(steps: 1)
+        try await dev.extendSession(steps: 2)
+        try await dev.setBrightness(40)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect((44...50).contains(await left()))
+        try await dev.extendSession(steps: 1)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect((32...40).contains(await left()))
+        try await dev.stopSession()
+        await dev.disconnect()
+    }
+
     @Test func timeCannotBeAddedInTheLastSeconds() async throws {
         let (dev, transport, writes) = try await Self.rig()
         try await Self.report(true, left: 2, dev, transport)

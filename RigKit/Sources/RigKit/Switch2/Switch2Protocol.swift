@@ -117,6 +117,14 @@ public enum Switch2 {
         public static let autoShutOffMinutes = 0...60
         public static let sessionExtend = 0...9
         public static let brightness = 0...100
+        /// How many times 10 s can be added to a session of `hold` seconds.
+        /// The official app never goes past 90 seconds in all.
+        public static func extendSteps(hold: Int) -> Int {
+            min(sessionExtend.upperBound, max(0, (holdSeconds.upperBound - hold) / 10))
+        }
+        public static let temperatureShift = -50...50
+        /// Highest mode the official app accepts.
+        public static let lightMode: UInt8 = 37
         public static let nameLength = 1...29
         public static let userPresets = 1...5
         public static let curvePoints = 6
@@ -153,18 +161,22 @@ public enum Switch2 {
         public var hapticFeedback: Bool = false
         public var sessionExtend: Int = 0
         public var brightness: Int = 100
+        /// Degrees the running session was moved by, on the rig or in the
+        /// official app. Rigs never changes it, only hands it back.
+        public var temperatureShift: Int = 0
 
         public init() {}
 
         public init(status s: Status) {
             activePreset = (1...5).contains(s.activePreset) ? s.activePreset : 1
-            lightMode = s.lightMode <= 33 ? s.lightMode : 1
+            lightMode = s.lightMode <= Limits.lightMode ? s.lightMode : 1
             autoShutOffMinutes = s.autoShutOffMinutes
             unit = s.unit
             sessionActive = s.sessionActive
             hapticFeedback = s.hapticFeedback
             sessionExtend = s.sessionExtend
             brightness = Limits.brightness.contains(s.brightness) ? s.brightness : 100
+            temperatureShift = Limits.temperatureShift.contains(s.temperatureShift) ? s.temperatureShift : 0
         }
     }
 
@@ -184,6 +196,7 @@ public enum Switch2 {
         public var batteryPercent: Int
         public var charging: Bool
         public var brightness: Int
+        public var temperatureShift = 0
 
         public var temperatureFahrenheit: Int {
             unit == .fahrenheit ? temperature : Temperature.celsiusToFahrenheit(temperature)
@@ -317,16 +330,17 @@ public enum Switch2 {
         /// Opcode 185. Rewrites every setting at once.
         public static func settings(_ s: Settings) throws -> Data {
             guard Limits.userPresets.contains(s.activePreset) else { throw RigKitError.invalidValue("preset \(s.activePreset)") }
-            guard s.lightMode <= 33 else { throw RigKitError.invalidValue("light mode \(s.lightMode)") }
+            guard s.lightMode <= Limits.lightMode else { throw RigKitError.invalidValue("light mode \(s.lightMode)") }
             guard Limits.autoShutOffMinutes.contains(s.autoShutOffMinutes) else { throw RigKitError.invalidValue("auto shut-off \(s.autoShutOffMinutes)") }
             guard Limits.sessionExtend.contains(s.sessionExtend) else { throw RigKitError.invalidValue("extend \(s.sessionExtend)") }
             guard Limits.brightness.contains(s.brightness) else { throw RigKitError.invalidValue("brightness \(s.brightness)") }
+            guard Limits.temperatureShift.contains(s.temperatureShift) else { throw RigKitError.invalidValue("shift \(s.temperatureShift)") }
             return packet(185, [
                 0, UInt8(s.activePreset), 0, 0, s.lightMode, 0,
                 UInt8(s.autoShutOffMinutes), s.unit.rawValue,
                 s.sessionActive ? flagOn : 0, s.hapticFeedback ? flagOn : 0,
                 UInt8(s.sessionExtend), UInt8(s.brightness),
-                0, 0, 0, 0, 0,
+                UInt8(bitPattern: Int8(s.temperatureShift)), 0, 0, 0, 0,
             ])
         }
 
@@ -388,7 +402,8 @@ public enum Switch2 {
                     sessionExtend: Int(d.byte(15)),
                     batteryPercent: Int(d.byte(16)),
                     charging: d.byte(17) == flagOn,
-                    brightness: Int(d.byte(18))
+                    brightness: Int(d.byte(18)),
+                    temperatureShift: Int(Int8(bitPattern: d.byte(2)))
                 ))
             case 170, 171, 172:
                 let start = op == 170 ? 0 : op == 171 ? 3 : 6

@@ -101,15 +101,6 @@ struct TimedGraph: View {
         return (low, high)
     }
 
-    private var caption: String {
-        switch forecast {
-        case let .recorded(line): "Dotted: last time, it ended at \(tempText(line.last?.f, units))°"
-        case .rough: "Dotted: a rough guess until one full session"
-        case .known: display.curve == .custom ? "Dotted: your curve" : "Dotted: your set temperature"
-        case nil: "Solid: measured so far"
-        }
-    }
-
     var body: some View {
         let done = display.timed
         let ahead = ahead
@@ -161,7 +152,6 @@ struct TimedGraph: View {
                 Text(clockText(display.holdTotal))
             }
             .padding(.leading, 44)
-            Text(caption).foregroundStyle(Theme.ink2).padding(.top, 2).fixedSize(horizontal: false, vertical: true)
         }
         .font(.rig(13)).monospacedDigit().foregroundStyle(Theme.ink2)
         .accessibilityHidden(true)

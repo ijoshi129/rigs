@@ -31,6 +31,10 @@ public actor Switch2Device {
     /// When a setting last went out with "session on" in it.
     private var carriedOnAt: ContinuousClock.Instant?
 
+    /// Added time that went out and that the rig has not reported yet. Until
+    /// it does, a packet built from the last status would take it off again.
+    private var addedTime: (steps: Int, until: ContinuousClock.Instant)?
+
     /// A setting waiting for a moment when it can go out without touching the heat.
     private struct Change {
         let id: Int
@@ -49,6 +53,7 @@ public actor Switch2Device {
     /// How long a change waits for its moment before it fails.
     static let changePatience: Duration = .seconds(6)
     /// A heat that comes back this soon after a setting went out was not asked for.
+    static let addedTimePatience: Duration = .seconds(2)
     static let restartWindow: Duration = .seconds(3)
 
     public init(transport: any BLETransport, characteristics: Switch2.Characteristics = .control) {
@@ -111,6 +116,7 @@ public actor Switch2Device {
         guard s.sessionActive else {
             stopPending = false
             countingDown = false
+            addedTime = nil
             return
         }
         if let before, before.sessionActive {
@@ -124,6 +130,7 @@ public actor Switch2Device {
             }
         }
         startSentAt = nil
+        if s.sessionExtend == addedTime?.steps { addedTime = nil }
     }
 
     /// Turns off a heat that a late setting brought back.
@@ -173,6 +180,7 @@ public actor Switch2Device {
         guard let s = state.status else { throw RigKitError.notConnected }
         var settings = Switch2.Settings(status: s)
         if stopPending { settings.sessionActive = false }
+        if let added = addedTime, .now < added.until { settings.sessionExtend = added.steps }
         return settings
     }
 
@@ -255,6 +263,9 @@ public actor Switch2Device {
                 }
                 if refused.count == batch.count { throw refused[batch[0].id]! }
                 if settings.sessionActive { carriedOnAt = .now }
+                if batch.contains(where: { $0.addsTime && refused[$0.id] == nil }) {
+                    addedTime = (settings.sessionExtend, .now + Self.addedTimePatience)
+                }
                 return packet
             }
             for c in batch {
@@ -276,12 +287,17 @@ public actor Switch2Device {
     public func startSession() async throws {
         _ = try currentSettings()
         stopPending = false
+        addedTime = nil
         startSentAt = .now
         do {
             try await send {
                 var s = try currentSettings()
                 // A stop asked for while this waited its turn wins.
                 s.sessionActive = !stopPending
+                // Like the official app: time added to the last session, and
+                // its temperature shift, are not for this one.
+                s.sessionExtend = 0
+                s.temperatureShift = 0
                 return try Switch2.Command.settings(s)
             }
         } catch {
@@ -307,7 +323,7 @@ public actor Switch2Device {
     /// True from a stop being sent until the rig reports the session off.
     public var isStopPending: Bool { stopPending }
 
-    /// Adds `steps` × 10 s to the running hold. 0 to 9. Refused in the last
+    /// Sets the time added to the running hold to `steps` × 10 s in all. 0 to 9. Refused in the last
     /// two seconds, when it could start a new session instead.
     public func extendSession(steps: Int) async throws { try await updateSettings(addsTime: true) { $0.sessionExtend = steps } }
 

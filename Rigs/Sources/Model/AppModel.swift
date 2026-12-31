@@ -89,11 +89,10 @@ final class AppModel {
                 return "Stopped \(rig.name)."
             case .extend:
                 guard rig.isHeating else { return "\(rig.name) isn't heating, so there is no hold to extend." }
-                let steps = rig.extend
-                guard steps < Switch2.Limits.sessionExtend.upperBound else { return "The hold is already as long as it goes." }
-                try await rig.perform("Extend") { try await $0.extendSession(steps: steps + 1) }
-                try await waitFor(seconds: 3) { rig.extend > steps || !rig.isHeating }
-                return "Added 10 seconds."
+                guard rig.extend < rig.maxExtend else { return "The session is already as long as it goes, 90 seconds." }
+                let steps = try await rig.changeTime(1)
+                try await waitFor(seconds: 3) { rig.extend >= steps || !rig.isHeating }
+                return rig.isHeating ? "Added 10 seconds." : "The session had already ended."
             case .preset(let preset):
                 try await rig.perform("Preset") { try await $0.setActivePreset(preset) }
                 try await waitFor(seconds: 3) { rig.activeIndex == preset }

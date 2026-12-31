@@ -63,6 +63,9 @@ final class Switch2Controller {
     /// A stop was sent and the rig has not yet reported that it stopped.
     private(set) var isStopping = false
 
+    /// The added time asked for last, while the rig has not reported it.
+    @ObservationIgnored private var asked: (steps: Int, until: Date)?
+
     private let log: SessionLog
     private let liveActivity = LiveActivityController()
     private var task: Task<Void, Never>?
@@ -140,6 +143,7 @@ final class Switch2Controller {
         // stale, so keep the Live Activity on "Reconnecting…".
         guard let status = s.status, connected else { return }
         lastStatusAt = .now
+        if !status.sessionActive || status.sessionExtend == asked?.steps { asked = nil }
         if status.sessionActive {
             isStarting = false
             if unconfirmedStart { lastError = nil; unconfirmedStart = false }
@@ -273,7 +277,39 @@ final class Switch2Controller {
             try await Task.sleep(for: .milliseconds(100))
         }
     }
-    func extend(to steps: Int) { note("tap: extend to \(steps)"); run("Extend") { try await $0.extendSession(steps: steps) } }
+    /// Adds or takes off 10 s. The rig wants the total, so a second tap
+    /// counts from the first one even before the rig has reported it.
+    func addTime(_ change: Int) { Task { try? await changeTime(change) } }
+
+    /// Returns the total it asked for, in steps of 10 s. Used by the buttons
+    /// here and by the Lock Screen and Siri.
+    @discardableResult
+    func changeTime(_ change: Int) async throws -> Int {
+        // Never below what is already on the rig: a cap must not take time off.
+        let steps = max(0, min(max(maxExtend, extendBase), extendBase + change))
+        guard steps != extendBase else { return steps }
+        note("tap: extend to \(steps)")
+        asked = (steps, Date.now.addingTimeInterval(3))
+        do {
+            guard let device, connected else { throw RigKitError.notConnected }
+            try await device.extendSession(steps: steps)
+            lastError = nil
+        } catch {
+            if asked?.steps == steps { asked = nil }
+            lastError = "\(change > 0 ? "Add" : "Remove") time: \(Self.describe(error))"
+            Diagnostics.shared.record(.error, "Extend failed: \(error)")
+            throw error
+        }
+        return steps
+    }
+
+    /// The most this session can have added.
+    var maxExtend: Int { Switch2.Limits.extendSteps(hold: activePreset?.holdSeconds ?? 30) }
+
+    private var extendBase: Int {
+        if let asked, Date.now < asked.until, isHeating { return asked.steps }
+        return extend
+    }
     func selectPreset(_ i: Int) { note("tap: preset \(i)"); run("Preset") { try await $0.setActivePreset(i) } }
     func setLightMode(_ code: UInt8) { run("Light mode") { try await $0.setLightMode(code) } }
     func setBrightness(_ p: Int) { run("Brightness") { try await $0.setBrightness(p) } }

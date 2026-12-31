@@ -78,6 +78,7 @@ struct RigDisplay: Equatable {
     var secondsLeft = 0
     var holdTotal = 30
     var extend = 0
+    var maxExtend = 6
     var battery: Int?
     var charging = false
     var profile: String?
@@ -186,6 +187,7 @@ extension RigDisplay {
         points = curve == .custom ? preset?.curvePoints ?? [] : []
         presetIndex = rig.activeIndex
         extend = rig.extend
+        maxExtend = rig.maxExtend
         holdTotal = (preset?.holdSeconds ?? 30) + rig.extend * 10
         secondsLeft = s?.sessionSecondsRemaining ?? 0
         battery = s?.batteryPercent
