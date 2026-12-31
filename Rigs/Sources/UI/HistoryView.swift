@@ -3,13 +3,17 @@ import SwiftUI
 
 /// Sessions logged on this phone, plus the counters the rig keeps itself,
 /// so the screen has something true to say before the first logged session.
-struct HistoryView: View {
+struct HistoryView: View, Equatable {
     @Environment(AppModel.self) private var model
-    @Environment(Switch2Controller.self) private var rig
+    // Not the rig: reading it here would redo the whole list on every status, several times a second.
     @Environment(Navigator.self) private var nav
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(Prefs.units) private var units: Units = .f
     @State private var confirmClear = false
+
+    /// It takes nothing from its parent, which is rebuilt on every status.
+    /// Used with `.equatable()`, so only its own data redraws it.
+    nonisolated static func == (_: HistoryView, _: HistoryView) -> Bool { true }
 
     var body: some View {
         let entries = DebugLaunch.sampleEntries ?? model.log.entries
@@ -27,18 +31,20 @@ struct HistoryView: View {
             if entries.isEmpty {
                 empty
             } else {
-                tiles([("\(today.count)", "today"), ("\(counts.reduce(0, +))", "last 7 days"), (usual.map { "\(tempText($0, units))°" } ?? "--", "usual")])
+                Tiles([("\(today.count)", "today"), ("\(counts.reduce(0, +))", "last 7 days"), (usual.map { "\(tempText($0, units))°" } ?? "--", "usual")])
                 week(days: days, counts: counts)
             }
 
-            if entries.isEmpty { lifetime }
+            if entries.isEmpty { LifetimeCounters() }
 
             if !entries.isEmpty {
-                ForEach(groups, id: \.key) { day, items in
-                    SectionLabel(cal.isDateInToday(day) ? "Today" : cal.isDateInYesterday(day) ? "Yesterday" : day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
-                    Surface {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { i, e in
-                            entryRow(e, last: i == items.count - 1)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(groups, id: \.key) { day, items in
+                        SectionLabel(cal.isDateInToday(day) ? "Today" : cal.isDateInYesterday(day) ? "Yesterday" : day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
+                        Surface {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { i, e in
+                                entryRow(e, last: i == items.count - 1)
+                            }
                         }
                     }
                 }
@@ -48,7 +54,7 @@ struct HistoryView: View {
                 }
                 .buttonStyle(.pressable)
                 .padding(.top, 14).padding(.horizontal, 4)
-                lifetime
+                LifetimeCounters()
             }
         }
         .confirmationDialog("Clear the whole history on this phone?", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -76,24 +82,6 @@ struct HistoryView: View {
         .overlay(Rectangle().strokeBorder(Theme.line, lineWidth: 1))
     }
 
-    private func tiles(_ items: [(String, String)]) -> some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-        return layout {
-            ForEach(items, id: \.1) { n, label in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(n).font(.geist(40, .light)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                    Text(label).font(.rig(13)).foregroundStyle(Theme.ink2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(Theme.surface)
-                .overlay(Rectangle().strokeBorder(Theme.line, lineWidth: 1))
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(label): \(n)")
-            }
-        }
-    }
-
     private func week(days: [Date], counts: [Int]) -> some View {
         let maxCount = max(1, counts.max() ?? 1)
         return HStack(alignment: .bottom, spacing: 8) {
@@ -117,47 +105,6 @@ struct HistoryView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Sessions per day, last 7 days")
         .accessibilityValue(zip(days, counts).map { "\($0.formatted(.dateTime.weekday(.wide))) \($1)" }.joined(separator: ", "))
-    }
-
-    /// Counters read from the rig. They cover every session, not just the ones run from this phone.
-    @ViewBuilder private var lifetime: some View {
-        let a = Self.analytics(rig)
-        let favorite = [a.favoriteHeatingProfile?.name, a.favoriteHoldTime.map { "\($0) s session" }].compactMap { $0 }.joined(separator: " · ")
-        let items: [(String, String)] = [
-            a.totalHeatingCycles.map { ($0.formatted(), "heats, all time") },
-            a.mostCyclesInADay.map { ("\($0)", "most in a day") },
-            a.favoriteTempF.map { ("\(tempText($0, units))°", "favorite") },
-            a.totalChargeCycles.map { ($0.formatted(), "charges") },
-        ].compactMap { $0 }
-        if !items.isEmpty {
-            SectionLabel("On the rig")
-            VStack(spacing: 8) {
-                tiles(Array(items.prefix(2)))
-                if items.count > 2 { tiles(Array(items.dropFirst(2))) }
-            }
-            if !favorite.isEmpty {
-                Surface {
-                    Row(title: "Favorite profile", last: true, stacks: false) {
-                        Text(favorite).font(.rig(15)).foregroundStyle(Theme.ink2)
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-                .padding(.top, 8)
-            }
-            Footnote("Counted by the rig itself, across every phone and its own buttons.")
-        }
-    }
-
-    private static func analytics(_ rig: Switch2Controller) -> Switch2.Analytics {
-        var a = rig.state.analytics
-        #if DEBUG
-        // The simulated rig's lifetime packet doesn't parse, so `-history` fills these in for screenshots.
-        if DebugLaunch.history != nil, a.totalHeatingCycles == nil {
-            a.totalHeatingCycles = 1284; a.mostCyclesInADay = 9; a.favoriteTempF = 500
-            a.totalChargeCycles = 48; a.favoriteHeatingProfile = .descent; a.favoriteHoldTime = 30
-        }
-        #endif
-        return a
     }
 
     private func entryRow(_ e: SessionEntry, last: Bool) -> some View {
@@ -216,5 +163,76 @@ struct HistoryView: View {
         Text(text).font(.rig(12, .medium)).foregroundStyle(color).lineLimit(1).fixedSize()
             .padding(.horizontal, 6).padding(.vertical, 2)
             .overlay(Rectangle().strokeBorder(color.opacity(0.5), lineWidth: 1))
+    }
+}
+
+/// Counters read from the rig. They cover every session, not just the ones run from this phone.
+/// A view of its own, so a new status redraws this and not the list above it.
+private struct LifetimeCounters: View {
+    @Environment(Switch2Controller.self) private var rig
+    @AppStorage(Prefs.units) private var units: Units = .f
+
+    var body: some View {
+        let a = Self.analytics(rig)
+        let favorite = [a.favoriteHeatingProfile?.name, a.favoriteHoldTime.map { "\($0) s session" }].compactMap { $0 }.joined(separator: " · ")
+        let items: [(String, String)] = [
+            a.totalHeatingCycles.map { ($0.formatted(), "heats, all time") },
+            a.mostCyclesInADay.map { ("\($0)", "most in a day") },
+            a.favoriteTempF.map { ("\(tempText($0, units))°", "favorite") },
+            a.totalChargeCycles.map { ($0.formatted(), "charges") },
+        ].compactMap { $0 }
+        if !items.isEmpty {
+            SectionLabel("On the rig")
+            VStack(spacing: 8) {
+                Tiles(Array(items.prefix(2)))
+                if items.count > 2 { Tiles(Array(items.dropFirst(2))) }
+            }
+            if !favorite.isEmpty {
+                Surface {
+                    Row(title: "Favorite profile", last: true, stacks: false) {
+                        Text(favorite).font(.rig(15)).foregroundStyle(Theme.ink2)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                .padding(.top, 8)
+            }
+            Footnote("Counted by the rig itself, across every phone and its own buttons.")
+        }
+    }
+
+    private static func analytics(_ rig: Switch2Controller) -> Switch2.Analytics {
+        var a = rig.state.analytics
+        #if DEBUG
+        // The simulated rig's lifetime packet doesn't parse, so `-history` fills these in for screenshots.
+        if DebugLaunch.history != nil, a.totalHeatingCycles == nil {
+            a.totalHeatingCycles = 1284; a.mostCyclesInADay = 9; a.favoriteTempF = 500
+            a.totalChargeCycles = 48; a.favoriteHeatingProfile = .descent; a.favoriteHoldTime = 30
+        }
+        #endif
+        return a
+    }
+}
+
+private struct Tiles: View {
+    let items: [(String, String)]
+    init(_ items: [(String, String)]) { self.items = items }
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            ForEach(items, id: \.1) { n, label in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(n).font(.geist(40, .light)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                    Text(label).font(.rig(13)).foregroundStyle(Theme.ink2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(Theme.surface)
+                .overlay(Rectangle().strokeBorder(Theme.line, lineWidth: 1))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(label): \(n)")
+            }
+        }
     }
 }

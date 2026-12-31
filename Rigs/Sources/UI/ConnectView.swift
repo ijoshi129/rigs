@@ -207,6 +207,7 @@ struct HelpSheet: View {
         .foregroundStyle(Theme.ink)
         .font(.rig(16))
         .background(Theme.sheet)
+        .keepsStopInReach()
         .presentationDetents(listing ? [.large] : [.fraction(0.68), .large])
         .presentationCornerRadius(0)
         .presentationBackground(Theme.sheet)

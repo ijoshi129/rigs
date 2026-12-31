@@ -121,21 +121,25 @@ public final class Switch2Simulator: @unchecked Sendable {
     // MARK: Heating
 
     private func startHeating() {
-        let preset = lock.withLock { presets[settings.activePreset] }
-        lock.withLock { sessionRemaining = preset.holdSeconds ?? 30 }
+        let preset = lock.withLock { presets[settings.activePreset] }.followingCurve
+        let hold = preset.holdSeconds ?? 30
+        lock.withLock { sessionRemaining = hold }
         heater?.cancel()
         heater = Task { [weak self] in
             guard let self else { return }
             let target = preset.fahrenheit ?? 500
-            // Preheat: ramp up, then hold while counting down.
+            // Preheat: ramp up, then follow the profile while counting down.
+            var ready = false, elapsed = 0
             while !Task.isCancelled {
                 let done: Bool = lock.withLock {
-                    if temperature < target {
+                    if !ready, temperature < target {
                         temperature = min(target, temperature + Int(60 * speed))
                         return false
                     }
+                    ready = true
                     sessionRemaining -= 1
-                    temperature = max(target - 40, temperature - 2)
+                    elapsed += 1
+                    temperature = Self.temperature(preset, target: target, elapsed: elapsed, total: elapsed + sessionRemaining)
                     return sessionRemaining <= 0
                 }
                 sendStatus()
@@ -148,6 +152,12 @@ public final class Switch2Simulator: @unchecked Sendable {
                 await coolDown()
             }
         }
+    }
+
+    private static func temperature(_ preset: Switch2.Preset, target: Int, elapsed: Int, total: Int) -> Int {
+        guard let profile = preset.profile else { return target }
+        if profile == .custom, preset.curvePoints.count > 1 { return Int(TimedHeat.value(preset.curvePoints, at: Double(elapsed)).rounded()) }
+        return target + Int((40 * TimedHeat.shape(profile, Double(elapsed) / Double(max(1, total)))).rounded())
     }
 
     private func stopHeating() {

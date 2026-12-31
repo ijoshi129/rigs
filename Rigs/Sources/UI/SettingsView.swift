@@ -12,7 +12,7 @@ struct SettingsView: View {
     @State private var confirmCleaning = false
     @State private var renaming = false
     @State private var newName = ""
-    @State private var showHelp = false
+    @State private var showHelp = DebugLaunch.open == "settingshelp"
 
     var body: some View {
         let d = RigDisplay(rig: rig, model: model, memory: memory)

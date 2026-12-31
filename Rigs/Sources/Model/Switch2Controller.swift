@@ -80,7 +80,7 @@ final class Switch2Controller {
         self.remembers = remembers
         if remembers, let data = UserDefaults.standard.data(forKey: Self.snapshotKey) {
             snapshot = try? JSONDecoder().decode(RigSnapshot.self, from: data)
-            if let snapshot { state = snapshot.underlay(state) }
+            if let snapshot { state = snapshot.underlay(state).followingCurves }
         }
     }
 
@@ -131,12 +131,11 @@ final class Switch2Controller {
 
     private func apply(_ s: Switch2.State, from source: Switch2Device) {
         guard source === device else { return }
-        if s.initialDumpComplete {
-            state = s
-            if remembers { save(s) }
-        } else {
-            state = snapshot?.underlay(s) ?? s
-        }
+        // What the rig sent is kept as it is; screens, log and Live Activity get the curves' own numbers.
+        let raw = s
+        let s = (raw.initialDumpComplete ? raw : snapshot?.underlay(raw) ?? raw).followingCurves
+        state = s
+        if raw.initialDumpComplete, remembers { save(raw) }
         // After a drop the device reports its last state once more; that's
         // stale, so keep the Live Activity on "Reconnecting…".
         guard let status = s.status, connected else { return }
@@ -297,7 +296,7 @@ final class Switch2Controller {
     /// Writes a preset and waits for it, so the editor can show "Saving…".
     /// Returns true only once the rig has reported the preset back with the
     /// new values; on false, `lastError` says why.
-    /// The preset is written in up to three packets a second apart, so a
+    /// The preset is written in several packets a second apart, so a
     /// failure part way can leave it half changed on the rig.
     @discardableResult
     func savePreset(_ p: Switch2.Preset) async -> Bool {

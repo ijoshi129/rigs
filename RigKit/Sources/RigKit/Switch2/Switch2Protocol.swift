@@ -285,7 +285,10 @@ public enum Switch2 {
         public static func setCustomCurve(preset: Int, points: [CurvePoint]) throws -> (first: Data, second: Data) {
             try checkPreset(preset)
             guard points.count <= Limits.curvePoints else { throw RigKitError.invalidValue("too many curve points") }
-            let sorted = points.filter { !$0.isEmpty }.sorted { $0.seconds < $1.seconds }
+            let sorted = Curve.sorted(points)
+            guard sorted.allSatisfy({ Limits.fahrenheit.contains($0.fahrenheit) && (0...Curve.lastSecond).contains($0.seconds) }) else {
+                throw RigKitError.invalidValue("a curve point is out of range")
+            }
             func bytes(_ i: Int) -> [UInt8] {
                 guard i < sorted.count else { return [0, 0, 0, 0, 0] }
                 let p = sorted[i]

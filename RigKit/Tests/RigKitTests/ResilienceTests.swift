@@ -113,6 +113,7 @@ private func fastSim() -> Switch2Simulator {
 
     @Test func reconnectMidHeatPicksUpTheRunningSession() async throws {
         let sim = fastSim()
+        sim.speed = 5        // a session has to outlast the reconnect
         let first = try await connected(sim)
         try await first.startSession()
         _ = try await next(first) { $0.status?.sessionActive == true }

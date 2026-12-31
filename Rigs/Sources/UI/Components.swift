@@ -529,7 +529,8 @@ struct StatusStrip: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(onOpen == nil)
+            // Not `disabled`: that would dim the reading.
+            .allowsHitTesting(onOpen != nil)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(display.summary(units))
             .accessibilityHint(onOpen == nil ? "" : "Opens the session")
@@ -560,5 +561,40 @@ struct StatusStrip: View {
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+}
+
+extension View {
+    /// Keeps the session and its Stop button within reach on a sheet, which
+    /// covers the strip the main view draws. Shows nothing when no heat is running.
+    func keepsStopInReach() -> some View { modifier(SheetSession()) }
+}
+
+private struct SheetSession: ViewModifier {
+    @Environment(AppModel.self) private var model
+    /// The connect screen has none.
+    @Environment(SessionMemory.self) private var shared: SessionMemory?
+    @State private var own = SessionMemory()
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if let rig = model.rig { SheetStrip(rig: rig, model: model, memory: shared ?? own) }
+        }
+    }
+
+    /// Apart from the sheet, so a new status redraws only the strip.
+    private struct SheetStrip: View {
+        let rig: Switch2Controller
+        let model: AppModel
+        let memory: SessionMemory
+
+        var body: some View {
+            let d = RigDisplay(rig: rig, model: model, memory: memory)
+            if d.isActive {
+                StatusStrip(display: d, onStop: { if !rig.isStopping { rig.stopSession() } })
+                    .foregroundStyle(Theme.ink)
+                    .background(Theme.surface)
+            }
+        }
     }
 }

@@ -5,19 +5,19 @@ import RigKit
 /// Launch arguments for screenshots in Debug builds. Release builds ignore them.
 ///
 /// - `-tab session|presets|lights|history|settings`
-/// - `-open connect|help|diagnostics|activity|activity2|preset:2|settings`
+/// - `-open connect|help|diagnostics|activity|activity2|preset:2|settings|settingshelp`
 /// - `-connect searching|connecting|waiting|failed|off|denied|unsupported`: the connect screen in that state
 /// - `-scene starting|heating|holding|stopping|stopfailed|done|stopped|lost|lostidle|syncing|lowbattery|error|ascent|ascentnew|ascentearly|valley|steady`:
 ///   the rig drawn in that state.
 ///   The controls still talk to the real (or simulated) rig underneath.
 ///   `-scene cycle` walks through a whole session on a loop, for recording motion.
 /// - `-motion arc|squash|stagger|genie|search|check`: loops that one transition
-/// - `-edit dirty|saving|failed`: the preset editor in that state
+/// - `-edit dirty|saving|failed|custom|customnew`: the preset editor in that state
 /// - `-history sample|empty`: a canned session log drawn instead of the saved one
 enum DebugLaunch {
     static var open: String? { value(after: "-open") }
     static var tab: Tab? {
-        if open == "settings" { return .settings }
+        if open == "settings" || open == "settingshelp" { return .settings }
         return value(after: "-tab").flatMap { Tab(rawValue: $0.capitalized) }
     }
     static var presetToEdit: Int? {

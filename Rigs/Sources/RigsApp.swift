@@ -191,7 +191,7 @@ struct MainView: View {
         case .session: SessionView()
         case .presets: PresetsView()
         case .lights: LightsView()
-        case .history: HistoryView()
+        case .history: HistoryView().equatable()
         case .settings: SettingsView()
         }
     }

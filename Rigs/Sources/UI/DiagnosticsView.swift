@@ -116,6 +116,7 @@ struct DiagnosticsFile: Transferable {
 struct DiagnosticsSheet: View {
     var body: some View {
         NavigationStack { DiagnosticsView() }
+            .keepsStopInReach()
             .presentationCornerRadius(0)
             .presentationBackground(Theme.background)
     }

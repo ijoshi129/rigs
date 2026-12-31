@@ -161,8 +161,8 @@ private func elapsed(_ body: () async throws -> Void) async rethrows -> Duration
 @Suite struct HeatSafetyTests {
     private static let notify = Switch2.Characteristics.control.notify
 
-    private static func status(heating: Bool) -> Data {
-        Data([169, 20, 0, 3, 0, 0, 12, heating ? 170 : 0, 15, 14, 1, 244, 15, 27, 170, 1, 87, 0, 60, 169])
+    private static func status(heating: Bool, left: UInt8 = 27) -> Data {
+        Data([169, 20, 0, 3, 0, 0, 12, heating ? 170 : 0, 15, 14, 1, 244, 15, left, 170, 1, 87, 0, 60, 169])
     }
 
     /// A connected device over a bare transport, with every settings packet it writes.
@@ -175,10 +175,20 @@ private func elapsed(_ body: () async throws -> Void) async rethrows -> Duration
         return (dev, transport, writes)
     }
 
-    private static func report(_ heating: Bool, _ dev: Switch2Device, _ transport: MockTransport) async throws {
-        transport.emit(status(heating: heating), on: notify)
+    private static func report(_ heating: Bool, left: UInt8 = 27, _ dev: Switch2Device, _ transport: MockTransport) async throws {
+        transport.emit(status(heating: heating, left: left), on: notify)
         try await withTimeout(.seconds(5)) {
-            while await dev.state.status?.sessionActive != heating { try await Task.sleep(for: .milliseconds(5)) }
+            while true {
+                let s = await dev.state.status
+                if s?.sessionActive == heating, s?.sessionSecondsRemaining == Int(left) { return }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+    }
+
+    private static func waitFor(_ count: Int, _ writes: Box<[Data]>) async throws {
+        try await withTimeout(.seconds(5)) {
+            while writes.get().count < count { try await Task.sleep(for: .milliseconds(5)) }
         }
     }
 
@@ -240,6 +250,155 @@ private func elapsed(_ body: () async throws -> Void) async rethrows -> Duration
         // The write went out, but only the rig's own status can say it stopped.
         #expect(await dev.state.status?.sessionActive == true)
         #expect(await dev.isStopPending)
+        await dev.disconnect()
+    }
+
+    /// An old status can't say whether the heat is still on, so the change
+    /// waits for a new one.
+    @Test func duringASessionASettingGoesOutBehindAFreshStatus() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, left: 20, dev, transport)
+        try await Task.sleep(for: .milliseconds(400))
+        async let a: Void = dev.setBrightness(40)
+        async let b: Void = dev.setLightMode(3)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(writes.get().isEmpty, "went out on an old status")
+
+        try await Self.report(true, left: 19, dev, transport)
+        _ = try await (a, b)
+        let sent = writes.get()
+        #expect(sent.count == 1 && Self.sessionOn(sent[0]))
+        #expect(sent[0].byte(13) == 40 && sent[0].byte(6) == 3, "both changes in one packet")
+        await dev.disconnect()
+    }
+
+    /// The bug this guards against: the rig finishes while the packet is on
+    /// its way, and the packet still says "session on".
+    @Test func inTheLastSecondsASettingWaitsForTheEnd() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, left: 3, dev, transport)
+        try await Self.report(true, left: 2, dev, transport)
+        async let a: Void = dev.setBrightness(40)
+        async let b: Void = dev.setActivePreset(5)
+        try await Task.sleep(for: .milliseconds(150))
+        try await Self.report(true, left: 1, dev, transport)
+        try await Self.report(true, left: 0, dev, transport)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(writes.get().isEmpty)
+
+        try await Self.report(false, left: 0, dev, transport)
+        _ = try await (a, b)
+        #expect(writes.get().count == 1)
+        #expect(writes.get().allSatisfy { !Self.sessionOn($0) })
+        #expect(writes.get()[0].byte(13) == 40 && writes.get()[0].byte(3) == 5)
+        await dev.disconnect()
+    }
+
+    @Test func timeCannotBeAddedInTheLastSeconds() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, left: 2, dev, transport)
+        await #expect(throws: Switch2Device.tooLate) { try await dev.extendSession(steps: 1) }
+        #expect(writes.get().isEmpty)
+        await dev.disconnect()
+    }
+
+    /// Some firmware may report 0 until the timer starts. That is not the end.
+    @Test func zeroBeforeTheTimerRunsIsNotTheEnd() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(false, left: 0, dev, transport)
+        try await Self.report(true, left: 0, dev, transport)
+        try await dev.setBrightness(40)
+        #expect(writes.get().count == 1 && Self.sessionOn(writes.get()[0]))
+        await dev.disconnect()
+    }
+
+    @Test func stopDoesNotWaitBehindOtherChanges() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, left: 2, dev, transport)
+        async let held: Void = dev.setBrightness(40)
+        try await Task.sleep(for: .milliseconds(50))
+        try await dev.stopSession()
+        #expect(writes.get().count == 1 && !Self.sessionOn(writes.get()[0]))
+        try await Self.report(false, left: 0, dev, transport)
+        try await held
+        #expect(writes.get().allSatisfy { !Self.sessionOn($0) })
+        await dev.disconnect()
+    }
+
+    @Test func aSettingDuringAStartDoesNotCallItOff() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(false, dev, transport)
+        try await dev.startSession()
+        async let a: Void = dev.setBrightness(40)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(writes.get().count == 1, "the rig still reports off, so this would have said off")
+        try await Self.report(true, dev, transport)
+        try await a
+        #expect(writes.get().count == 2 && writes.get().allSatisfy(Self.sessionOn))
+        await dev.disconnect()
+    }
+
+    /// The rig's own button ends the heat at the worst moment, and the
+    /// setting on its way brings it back. The app turns it off again.
+    @Test func aHeatBroughtBackByASettingIsStopped() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, left: 20, dev, transport)
+        try await dev.setBrightness(40)
+        #expect(Self.sessionOn(writes.get()[0]))
+        try await Self.report(false, left: 0, dev, transport)
+        try await Self.report(true, left: 30, dev, transport)
+        try await Self.waitFor(2, writes)
+        #expect(!Self.sessionOn(writes.get()[1]))
+        // Still on: asked again until the rig says it stopped.
+        try await Self.waitFor(3, writes)
+        try await Self.report(false, left: 0, dev, transport)
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(writes.get().count == 3)
+        #expect(writes.get().dropFirst().allSatisfy { !Self.sessionOn($0) })
+        await dev.disconnect()
+    }
+
+    @Test func aStartAfterASettingIsLeftAlone() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, left: 20, dev, transport)
+        try await dev.setBrightness(40)
+        try await Self.report(false, left: 0, dev, transport)
+        try await dev.startSession()
+        try await Self.report(true, left: 30, dev, transport)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(writes.get().count == 2 && Self.sessionOn(writes.get()[1]))
+        await dev.disconnect()
+    }
+
+    @Test func aDroppedLinkFailsWhatIsWaiting() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, left: 1, dev, transport)
+        let waiting = Task { try await dev.setBrightness(40) }
+        try await Task.sleep(for: .milliseconds(100))
+        await dev.disconnect()
+        await #expect(throws: RigKitError.notConnected) { try await waiting.value }
+        #expect(writes.get().isEmpty)
+    }
+
+    @Test func aChangeThatNeverGetsItsMomentTimesOut() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, left: 1, dev, transport)
+        await #expect(throws: RigKitError.timeout) { try await dev.setBrightness(40) }
+        #expect(writes.get().isEmpty)
+        await dev.disconnect()
+    }
+
+    @Test func oneBadValueDoesNotTakeTheOthersDown() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, left: 20, dev, transport)
+        try await Task.sleep(for: .milliseconds(400))
+        let bad = Task { try await dev.setBrightness(400) }
+        let good = Task { try await dev.setLightMode(3) }
+        try await Task.sleep(for: .milliseconds(100))
+        try await Self.report(true, left: 19, dev, transport)
+        try await good.value
+        await #expect(throws: RigKitError.self) { try await bad.value }
+        #expect(writes.get().count == 1 && writes.get()[0].byte(6) == 3 && writes.get()[0].byte(13) == 60)
         await dev.disconnect()
     }
 

@@ -18,6 +18,8 @@ struct PresetEditView: View {
     @State private var editF = 500
     @State private var editHold = 30
     @State private var editProfile: Switch2.HeatingProfile = .descent
+    @State private var editCurve: [Switch2.CurvePoint] = []
+    @State private var selectedPoint = 1
     @State private var saving = false
     @State private var saveError: String?
     @State private var saved = 0
@@ -28,25 +30,37 @@ struct PresetEditView: View {
     @State private var confirmDiscard = false
 
     private var preset: Switch2.Preset { rig.state.presets[index] }
-    private var original: (f: Int, hold: Int, profile: Switch2.HeatingProfile) {
-        (preset.fahrenheit ?? 500, preset.holdSeconds ?? 30, preset.profile ?? .descent)
+    private var original: (f: Int, hold: Int, profile: Switch2.HeatingProfile, curve: [Switch2.CurvePoint]) {
+        (preset.fahrenheit ?? 500, preset.holdSeconds ?? 30, preset.profile ?? .descent, Switch2.Curve.sorted(preset.curvePoints))
     }
     // Until the edits are loaded these read the preset itself, so a picture
     // of this view drawn before it ever appears shows the right numbers.
+    // A Custom curve sets both: it starts at its first point and ends at its last.
     private var fahrenheit: Int {
-        get { loaded ? editF : original.f }
-        nonmutating set { editF = newValue }
+        get { loaded ? (profile == .custom ? editCurve.first?.fahrenheit ?? editF : editF) : original.f }
+        nonmutating set {
+            if profile == .custom { editCurve = Switch2.Curve.starting(at: newValue, editCurve) } else { editF = newValue }
+        }
     }
     private var hold: Int {
-        get { loaded ? editHold : original.hold }
+        get { loaded ? (profile == .custom ? editCurve.last?.seconds ?? editHold : editHold) : original.hold }
         nonmutating set { editHold = newValue }
     }
     private var profile: Switch2.HeatingProfile {
         get { loaded ? editProfile : original.profile }
-        nonmutating set { editProfile = newValue }
+        nonmutating set {
+            // The first time Custom is picked there may be no curve yet: start from a flat line.
+            if newValue == .custom, Switch2.Curve.problem(editCurve) != nil {
+                editCurve = Switch2.Curve.flat(at: editF, seconds: editHold)
+                selectedPoint = 1
+            }
+            editProfile = newValue
+        }
     }
+    private var curve: [Switch2.CurvePoint] { loaded ? editCurve : original.curve }
     private var dirty: Bool {
-        loaded && (fahrenheit != original.f || hold != original.hold || profile != original.profile)
+        loaded && (fahrenheit != original.f || hold != original.hold || profile != original.profile
+            || (profile == .custom && editCurve != original.curve))
     }
 
     var body: some View {
@@ -59,6 +73,7 @@ struct PresetEditView: View {
                     form(d).frame(maxHeight: .infinity, alignment: .top).clipped()
                 } else {
                     ScrollView { form(d) }
+                        .defaultScrollAnchor(DebugLaunch.scroll == "bottom" ? .bottom : .top)
                 }
             }
             .overlay {
@@ -99,8 +114,12 @@ struct PresetEditView: View {
             VStack(alignment: .leading, spacing: 0) {
                     temperature
                     Surface {
-                        Row(title: "Session time", detail: "10 to 90 seconds", last: true) {
-                            SquareStepper(value: hold, range: 10...90, step: 5, label: "Session time", format: { "\($0) s" }) { hold = $0 }
+                        Row(title: "Session time", detail: profile == .custom ? "Set by the curve's last point" : "10 to 90 seconds", last: true) {
+                            if profile == .custom {
+                                Text("\(hold) s").font(.rig(16, .medium)).monospacedDigit()
+                            } else {
+                                SquareStepper(value: hold, range: 10...90, step: 5, label: "Session time", format: { "\($0) s" }) { hold = $0 }
+                            }
                         }
                     }
                     .padding(.top, 24)
@@ -111,10 +130,11 @@ struct PresetEditView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 12).padding(.horizontal, 4)
                     if profile == .custom {
-                        Text("This preset keeps the \(preset.curvePoints.count) curve points already on the rig. Editing the points isn't in the app yet.")
-                            .font(.rig(14)).foregroundStyle(Theme.ink2).padding(.top, 8).padding(.horizontal, 4)
+                        SectionLabel("Your curve")
+                        CurveEditor(points: Binding(get: { curve }, set: { editCurve = $0 }), selected: $selectedPoint)
+                        Footnote("The chamber gains about \(units == .f ? "10" : "5.5")° a second and loses about \(units == .f ? "3" : "1.7")°, so a point can only be as far from its neighbors as the rig can follow.")
                     }
-                    Footnote("Saving takes about three seconds and changes button \(index) on the rig.")
+                    Footnote("Saving takes about \(profile == .custom ? "four" : "three") seconds and changes button \(index) on the rig.")
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
@@ -203,12 +223,18 @@ struct PresetEditView: View {
             .font(.rig(13)).monospacedDigit().foregroundStyle(Theme.ink3)
             .padding(.top, 6)
             .accessibilityHidden(true)
+            if profile == .custom {
+                Text("Where the curve starts. Moving it moves the whole curve.")
+                    .font(.rig(14)).foregroundStyle(Theme.ink2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 10)
+            }
 
             if dirty {
                 HStack(spacing: 8) {
                     Text("Was \(tempText(original.f, units))° · \(original.profile.name) · \(original.hold) s").font(.rig(14)).foregroundStyle(Theme.ink2)
                     Spacer(minLength: 0)
-                    Button { fahrenheit = original.f; hold = original.hold; profile = original.profile } label: {
+                    Button(action: revert) {
                         Text("Reset").font(.rig(14, .medium)).foregroundStyle(Theme.accent)
                             .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
                     }
@@ -261,11 +287,20 @@ struct PresetEditView: View {
 
     // MARK: Actions
 
+    private func revert() {
+        let o = original
+        editF = o.f
+        editHold = o.hold
+        editCurve = o.curve
+        editProfile = o.profile
+        selectedPoint = min(1, max(0, o.curve.count - 1))
+        // A Custom preset whose points the rig never sent still needs something to edit.
+        if o.profile == .custom { profile = .custom }
+    }
+
     private func load() {
         guard !loaded else { return }
-        editF = original.f
-        editHold = original.hold
-        editProfile = original.profile
+        revert()
         loaded = true
         #if DEBUG
         switch DebugLaunch.edit {
@@ -273,6 +308,12 @@ struct PresetEditView: View {
         case "saving": fahrenheit += 35; profile = .hill; saving = true
         case "failed": fahrenheit += 35; profile = .hill; saveError = "The Switch 2 didn't answer in time."
         case "saved": confirmed = true
+        case "custom", "customnew":
+            profile = .custom
+            if DebugLaunch.edit == "custom" {
+                editCurve = [(0, 480), (12, 540), (30, 520), (45, 560)].map { Switch2.CurvePoint(seconds: $0.0, fahrenheit: $0.1) }
+                selectedPoint = 2
+            }
         default: break
         }
         if DebugLaunch.motion == "check" {
@@ -307,8 +348,11 @@ struct PresetEditView: View {
         var p = preset
         p.fahrenheit = fahrenheit
         p.celsius = Temperature.fahrenheitToCelsius(fahrenheit)
-        p.holdSeconds = hold
+        p.holdSeconds = max(Switch2.Curve.shortest, hold)
         p.profile = profile
+        if profile == .custom {
+            p.curve = (0..<Switch2.Limits.curvePoints).map { editCurve.indices.contains($0) ? editCurve[$0] : Switch2.CurvePoint(seconds: 0, fahrenheit: 0, celsius: 0) }
+        }
         let ok = await rig.savePreset(p)
         saving = false
         if ok {

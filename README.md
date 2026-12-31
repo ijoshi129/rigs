@@ -23,9 +23,10 @@ Try it without hardware: https://ijoshi129.github.io/rigs/?mock&demo
 
 | Folder | What |
 | --- | --- |
-| `web/` | The web app (Vite, React, TypeScript, Tailwind). Deployed to GitHub Pages on every push. |
+| `web/` | The web app (Vite, React, TypeScript, Tailwind). Deployed to GitHub Pages when it changes. |
 | `web/src/rigkit/` | The Switch 2 protocol in TypeScript: packets, state, device driver, simulator, tests. |
-| `RigKit/`, `Rigs/` | An earlier native iOS prototype and its Swift protocol package. Not maintained; the web app is the product. |
+| `Rigs/`, `Widgets/` | The native iOS app (SwiftUI, iOS 26) with its Live Activity and controls. |
+| `RigKit/` | The same protocol in Swift, with its own simulator and tests. |
 
 ## Develop
 
@@ -37,6 +38,16 @@ npm test
 ```
 
 Real Bluetooth needs a secure context: `localhost` counts, so the dev server works as is.
+
+For the iOS app, with Xcode 26 and [XcodeGen](https://github.com/yonaskolb/XcodeGen):
+
+```bash
+xcodegen generate  # makes Rigs.xcodeproj from project.yml
+open Rigs.xcodeproj
+cd RigKit && swift test
+```
+
+The simulator has no Bluetooth, so the app runs against a simulated rig there.
 
 ## Protocol
 
