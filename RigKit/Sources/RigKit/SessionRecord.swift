@@ -65,12 +65,15 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     /// The rig was already heating when the app first saw this session, so
     /// `start` is when the app joined, not when the heat began.
     public var joinedLate: Bool
+    /// How far + and − on the rig had moved the session from `targetF`, in °F. Nil if they never did.
+    public var shiftF: Int?
     /// Temperature over the session, at most one sample a second.
     public var trace: [HeatSample]
 
     public init(id: UUID = UUID(), start: Date, end: Date? = nil, targetF: Int? = nil, profile: String? = nil,
                 holdSeconds: Int? = nil, peakF: Int, extended: Bool = false, preset: Int? = nil,
-                ending: Ending? = nil, heatUpSeconds: Int? = nil, joinedLate: Bool = false, trace: [HeatSample] = []) {
+                ending: Ending? = nil, heatUpSeconds: Int? = nil, joinedLate: Bool = false,
+                shiftF: Int? = nil, trace: [HeatSample] = []) {
         self.id = id
         self.start = start
         self.end = end
@@ -83,6 +86,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         self.ending = ending
         self.heatUpSeconds = heatUpSeconds
         self.joinedLate = joinedLate
+        self.shiftF = shiftF
         self.trace = trace
     }
 
@@ -91,7 +95,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, start, end, targetF, profile, holdSeconds, peakF, extended
-        case preset, ending, heatUpSeconds, joinedLate, trace
+        case preset, ending, heatUpSeconds, joinedLate, shiftF, trace
     }
 
     public init(from decoder: any Decoder) throws {
@@ -110,6 +114,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         ending = ((try? c.decodeIfPresent(String.self, forKey: .ending)) ?? nil).flatMap(Ending.init(rawValue:))
         heatUpSeconds = (try? c.decodeIfPresent(Int.self, forKey: .heatUpSeconds)) ?? nil
         joinedLate = ((try? c.decodeIfPresent(Bool.self, forKey: .joinedLate)) ?? nil) ?? false
+        shiftF = (try? c.decodeIfPresent(Int.self, forKey: .shiftF)) ?? nil
         trace = ((try? c.decodeIfPresent([HeatSample].self, forKey: .trace)) ?? nil) ?? []
     }
 
@@ -127,6 +132,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         try c.encodeIfPresent(ending, forKey: .ending)
         try c.encodeIfPresent(heatUpSeconds, forKey: .heatUpSeconds)
         if joinedLate { try c.encode(true, forKey: .joinedLate) }
+        try c.encodeIfPresent(shiftF, forKey: .shiftF)
         if !trace.isEmpty { try c.encode(trace, forKey: .trace) }
     }
 }
@@ -149,9 +155,11 @@ public struct SessionRecorder: Codable, Equatable, Sendable {
         public var holdSeconds: Int?
         public var preset: Int?
         public var extended: Bool
+        /// Degrees the session was moved by on the rig. `targetF` stays the preset's own.
+        public var shiftF: Int
 
         public init(heating: Bool, fahrenheit: Int? = nil, secondsRemaining: Int = 0, targetF: Int? = nil,
-                    profile: String? = nil, holdSeconds: Int? = nil, preset: Int? = nil, extended: Bool = false) {
+                    profile: String? = nil, holdSeconds: Int? = nil, preset: Int? = nil, extended: Bool = false, shiftF: Int = 0) {
             self.heating = heating
             self.fahrenheit = fahrenheit
             self.secondsRemaining = secondsRemaining
@@ -160,6 +168,7 @@ public struct SessionRecorder: Codable, Equatable, Sendable {
             self.holdSeconds = holdSeconds
             self.preset = preset
             self.extended = extended
+            self.shiftF = shiftF
         }
     }
 
@@ -218,7 +227,7 @@ public struct SessionRecorder: Codable, Equatable, Sendable {
         let t = max(0, Int(now.timeIntervalSince(e.start).rounded()))
         if let f = r.fahrenheit {
             if f > e.peakF { e.peakF = f }
-            if let target = e.targetF, f >= target - 5 {
+            if let target = e.targetF, f >= target + r.shiftF - 5 {
                 reachedTarget = true
                 if e.heatUpSeconds == nil, !e.joinedLate { e.heatUpSeconds = t }
             }
@@ -232,6 +241,8 @@ public struct SessionRecorder: Codable, Equatable, Sendable {
             }
         }
         if r.extended { e.extended = true }
+        // Back at 0 after a move still counts as moved: the trace has the bump in it.
+        if r.shiftF != 0 || e.shiftF != nil { e.shiftF = r.shiftF }
         lastSeen = now
         lastRemaining = r.secondsRemaining
         open = e

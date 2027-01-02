@@ -32,7 +32,7 @@ final class LiveActivityController {
 
     func update(_ state: Switch2.State, rigName: String) {
         guard let status = state.status else { return }
-        let preset = state.activePresetSettings
+        let preset = state.runningPreset
         let target = preset?.fahrenheit ?? status.temperatureFahrenheit
         let hold = (preset?.holdSeconds ?? 30) + status.sessionExtend * 10
 
@@ -95,7 +95,7 @@ final class LiveActivityController {
         // The countdown ticks on its own; only send when something visible changes,
         // and the temperature at most once a second.
         guard let last = lastSent else { return }
-        let phaseChanged = last.phase != content.phase || last.holdSeconds != content.holdSeconds || last.motion != content.motion
+        let phaseChanged = last.phase != content.phase || last.holdSeconds != content.holdSeconds || last.motion != content.motion || last.targetF != content.targetF
         let drift = abs((last.holdEnds?.timeIntervalSince1970 ?? 0) - (content.holdEnds?.timeIntervalSince1970 ?? 0)) > 2
         let tempChanged = last.temperatureF != content.temperatureF && Date.now.timeIntervalSince(lastSentAt) >= 1
         // Even with nothing new to show, say "still here" before the stale date passes.

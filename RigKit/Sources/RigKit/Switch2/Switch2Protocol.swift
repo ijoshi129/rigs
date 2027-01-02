@@ -92,9 +92,11 @@ public enum Switch2 {
             (10, "Cali Sunset"), (11, "Purple Haze"), (12, "Northern Lights"),
             (13, "Vegas Nights"), (14, "Blue Dream"), (15, "Strawberry Cough"),
             (16, "Florida Groves"), (17, "Lime Light"),
+            (18, "Candy Cane"), (19, "Deck the Halls"),
             (24, "Blue Cheese"), (25, "Golden Goat"), (26, "Grape Ape"), (27, "Miami Vice"),
             (28, "Purple Urkle"), (29, "Candy Corn"), (30, "Redrum"), (31, "Skull & Bones"),
             (32, "Witches Brew"), (33, "Jack-O-Lantern"),
+            (34, "Poinsettia"), (35, "Icicles"), (36, "Sleigh Bells"), (37, "Wintergreen"),
         ].map { LightMode(code: $0.0, name: $0.1) }
 
         public static func named(_ code: UInt8) -> LightMode {
@@ -122,6 +124,7 @@ public enum Switch2 {
         public static func extendSteps(hold: Int) -> Int {
             min(sessionExtend.upperBound, max(0, (holdSeconds.upperBound - hold) / 10))
         }
+        /// Always °F on the wire, whatever unit the rig shows. Its + and − move it by 5.
         public static let temperatureShift = -50...50
         /// Highest mode the official app accepts.
         public static let lightMode: UInt8 = 37
@@ -235,6 +238,23 @@ public enum Switch2 {
             totalDeviceResets = o.totalDeviceResets ?? totalDeviceResets
             favoriteHoldTime = o.favoriteHoldTime ?? favoriteHoldTime
             presetCycles = o.presetCycles ?? presetCycles
+        }
+    }
+
+    /// What characteristic 2A28 says: `SW2-261202`, then the battery's own
+    /// version after one separator. The settings dump carries neither.
+    public struct Firmware: Equatable, Sendable, Codable {
+        public var device: String
+        public var battery: String?
+
+        public init?(_ value: Data) {
+            var text = value.cleanString
+            if text.hasPrefix("//") { text = String(text.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
+            let device = text.prefix(10).trimmingCharacters(in: .whitespaces)
+            guard !device.isEmpty else { return nil }
+            self.device = device
+            let battery = text.dropFirst(11).trimmingCharacters(in: .whitespaces)
+            self.battery = battery.isEmpty ? nil : battery
         }
     }
 
@@ -361,8 +381,8 @@ public enum Switch2 {
         /// `startIndex` 0 for points 1–3, 3 for points 4–6, 6 for opcode 172.
         case customCurve(preset: Int, startIndex: Int, points: [CurvePoint])
         case nameChunk(final: Bool, Data)
-        case firmwareVersion(String)
-        case secondaryVersion(String)
+        case serialNumber(String)
+        case modelName(String)
         case hardware(HardwareStatus)
         case maintenance(cleaningActive: Bool, factoryResetStatus: UInt8)
         case unknown(opcode: UInt8, Data)
@@ -418,9 +438,9 @@ public enum Switch2 {
                 return .nameChunk(final: op == 194, body)
             case 195:
                 let len = d.byte(2) == 71 ? 9 : 8
-                return .firmwareVersion(d.dropFirst(2).prefix(len).cleanString)
+                return .serialNumber(d.dropFirst(2).prefix(len).cleanString)
             case 196:
-                return .secondaryVersion(d.dropFirst(2).prefix(8).cleanString)
+                return .modelName(d.dropFirst(2).prefix(8).cleanString)
             case 225:
                 return .hardware(HardwareStatus(activeChamber: d.byte(2), chamberStatus: d.byte(3), pcbStatus: d.byte(4), batteryStatus: d.byte(5)))
             case 241:

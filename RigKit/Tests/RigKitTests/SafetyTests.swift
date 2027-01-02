@@ -355,11 +355,77 @@ private func elapsed(_ body: () async throws -> Void) async rethrows -> Duration
         await dev.disconnect()
     }
 
-    @Test func timeCannotBeAddedInTheLastSeconds() async throws {
+    /// A tap with one second left. The brightness change beside it still waits.
+    @Test func timeCanBeAddedInTheLastSeconds() async throws {
+        let (dev, transport, writes) = try await Self.rig()       // reports 1 step throughout
+        try await Self.report(true, left: 2, dev, transport)
+        try await Self.report(true, left: 1, dev, transport)
+        async let light: Void = dev.setBrightness(40)
+        // Older than any other change may go by, and still in time.
+        try await Task.sleep(for: .milliseconds(400))
+        try await dev.extendSession(steps: 2)
+        #expect(writes.get().count == 1)
+        #expect(writes.get()[0].byte(12) == 2 && Self.sessionOn(writes.get()[0]) && writes.get()[0].byte(13) == 60)
+        // The rig took it: everything else may go out again.
+        try await Self.report(true, left: 10, dev, transport)
+        try await light
+        #expect(writes.get().count == 2 && writes.get().allSatisfy(Self.sessionOn))
+        await dev.disconnect()
+    }
+
+    @Test func timeCanBeAddedJustAsTheTimerReachesZero() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, left: 1, dev, transport)
+        try await Self.report(true, left: 0, dev, transport)
+        try await dev.extendSession(steps: 2)
+        #expect(writes.get().count == 1 && writes.get()[0].byte(12) == 2)
+        await dev.disconnect()
+    }
+
+    /// Once 0 has been up for a moment the packet could start a new session.
+    @Test func timeCannotBeAddedOnceTheSessionIsEnding() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, left: 1, dev, transport)
+        try await Self.report(true, left: 0, dev, transport)
+        try await Task.sleep(for: .milliseconds(300))
+        await #expect(throws: Switch2Device.tooLate) { try await dev.extendSession(steps: 2) }
+        transport.emit(Self.status(heating: true, left: 0), on: Self.notify)
+        try await Task.sleep(for: .milliseconds(50))
+        await #expect(throws: Switch2Device.tooLate) { try await dev.extendSession(steps: 2) }
+        #expect(writes.get().isEmpty)
+        await dev.disconnect()
+    }
+
+    @Test func timeCannotBeTakenOffInTheLastSeconds() async throws {
         let (dev, transport, writes) = try await Self.rig()
         try await Self.report(true, left: 2, dev, transport)
-        await #expect(throws: Switch2Device.tooLate) { try await dev.extendSession(steps: 1) }
+        await #expect(throws: Switch2Device.tooLate) { try await dev.extendSession(steps: 0) }
         #expect(writes.get().isEmpty)
+        await dev.disconnect()
+    }
+
+    /// The late packet missed the session, and the rig was off and on again
+    /// between two statuses: a full session where ten seconds were asked for.
+    @Test func aHeatRestartedByLateTimeIsStopped() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, left: 2, dev, transport)
+        try await Self.report(true, left: 1, dev, transport)
+        try await dev.extendSession(steps: 2)
+        try await Self.report(true, left: 70, dev, transport)
+        try await Self.waitFor(2, writes)
+        #expect(!Self.sessionOn(writes.get()[1]))
+        try await Self.report(false, left: 0, dev, transport)
+        await dev.disconnect()
+    }
+
+    @Test func lateTimeThatWorkedIsLeftAlone() async throws {
+        let (dev, transport, writes) = try await Self.rig()
+        try await Self.report(true, left: 2, dev, transport)
+        try await Self.report(true, left: 1, dev, transport)
+        try await dev.extendSession(steps: 2)
+        for left: UInt8 in [11, 21, 20] { try await Self.report(true, left: left, dev, transport) }   // one more from the rig's own buttons
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(writes.get().count == 1)
         await dev.disconnect()
     }
 

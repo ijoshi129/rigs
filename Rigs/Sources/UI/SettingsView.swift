@@ -111,7 +111,7 @@ struct SettingsView: View {
 
     private func rigCard(_ d: RigDisplay) -> some View {
         let linkText = d.link == .live ? "Connected" : d.link == .syncing ? "Reading settings…" : d.link == .reconnecting ? "Reconnecting…" : "Disconnected"
-        let facts = [rig.state.firmwareVersion.map { "Firmware \($0)" }].compactMap { $0 }
+        let facts = [rig.state.firmware.map { "Firmware \($0.device)" }, rig.state.serialNumber.map { "Serial \($0)" }].compactMap { $0 }
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 16) {
                 Image("Switch2").resizable().scaledToFit().frame(height: 104)

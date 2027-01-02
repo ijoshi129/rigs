@@ -55,6 +55,16 @@ public enum TimedHeat {
         case recorded([HeatSample])
         /// Nothing to go on but the profile's shape.
         case rough(Switch2.HeatingProfile)
+
+        /// The same forecast for a session moved by + and − on the rig.
+        public func shifted(by shift: Int) -> Forecast {
+            func move(_ line: [HeatSample]) -> [HeatSample] { line.map { HeatSample(t: $0.t, f: $0.f + shift) } }
+            return switch self {
+            case let .known(line): .known(move(line))
+            case let .recorded(line): .recorded(move(line))
+            case .rough: self
+            }
+        }
     }
 
     public static func forecast(_ preset: Switch2.Preset, history: [SessionRecord]) -> Forecast? {
@@ -64,7 +74,7 @@ public enum TimedHeat {
             let points = preset.curvePoints.sorted { $0.seconds < $1.seconds }
             return points.count > 1 ? .known(points.map { HeatSample(t: $0.seconds, f: $0.fahrenheit) }) : nil
         }
-        for e in history where e.targetF == target && e.profile == profile.name && e.holdSeconds == seconds && !e.extended {
+        for e in history where e.targetF == target && e.profile == profile.name && e.holdSeconds == seconds && !e.extended && e.shiftF == nil {
             // Only a session that ran its full time shows where the profile ends.
             let run = e.timedTrace
             if let last = run.last, run.count > 4, last.t >= seconds * 9 / 10 { return .recorded(run) }
@@ -130,17 +140,18 @@ extension SessionRecord {
     /// counted from there. Empty if it never got there, or if the app joined
     /// too late to have seen it.
     public var timedTrace: [HeatSample] {
-        guard !joinedLate, let targetF, let i = trace.firstIndex(where: { $0.f >= targetF - 5 }) else { return [] }
+        guard !joinedLate, let targetF, let i = trace.firstIndex(where: { $0.f >= targetF + min(0, shiftF ?? 0) - 5 }) else { return [] }
         return trace[i...].map { HeatSample(t: $0.t - trace[i].t, f: $0.f) }
     }
 }
 
 extension Array where Element == HeatSample {
     /// The timed part of a running session. The rig's timer decides where
-    /// "now" is, so the line always agrees with the countdown.
+    /// "now" is, so the line always agrees with the countdown. Without a
+    /// target to look for, the timer also says where it began.
     public func timed(from target: Int?, elapsed: Int) -> [HeatSample] {
         guard let last else { return [] }
-        var begin = target.flatMap { t in firstIndex { $0.f >= t - 5 } } ?? 0
+        var begin = target.map { t in firstIndex { $0.f >= t - 5 } ?? 0 } ?? firstIndex { last.t - $0.t <= elapsed } ?? 0
         // The last few degrees of the climb would draw as a notch.
         if let target {
             var skipped = 0

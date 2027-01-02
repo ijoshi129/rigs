@@ -169,7 +169,7 @@ struct MainView: View {
         .environment(memory)
         .environment(stage)
         .onChange(of: rig.status, initial: true) {
-            memory.observe(rig.status, targetF: rig.activePreset?.fahrenheit)
+            memory.observe(rig.status, targetF: rig.runningPreset?.fahrenheit)
         }
         .onChange(of: nav.editing, initial: true) { _, target in openEditor(target) }
         .onChange(of: rig.isStopping) { _, sending in

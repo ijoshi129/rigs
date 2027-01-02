@@ -101,7 +101,7 @@ final class AppModel {
                 guard let s = rig.status else { return "\(rig.name) is connected but hasn't reported yet." }
                 let battery = "Battery \(s.batteryPercent)%\(s.charging ? ", charging" : "")"
                 if s.sessionActive {
-                    return "\(rig.name) is at \(temp(s.temperatureFahrenheit)), heating to \(temp(rig.activePreset?.fahrenheit)). \(battery)."
+                    return "\(rig.name) is at \(temp(s.temperatureFahrenheit)), heating to \(temp(rig.runningPreset?.fahrenheit)). \(battery)."
                 }
                 return "\(rig.name) is idle at \(temp(s.temperatureFahrenheit)), preset \(rig.activeIndex) (\(temp(rig.activePreset?.fahrenheit))). \(battery)."
             }

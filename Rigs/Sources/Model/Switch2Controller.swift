@@ -8,16 +8,18 @@ struct RigSnapshot: Codable, Equatable {
     var name: String?
     var presets: [Switch2.Preset]
     var activePreset: Int?
-    var firmwareVersion: String?
-    var secondaryVersion: String?
+    var serialNumber: String?
+    var modelName: String?
+    var firmware: Switch2.Firmware?
     var analytics: Switch2.Analytics
 
     init(_ s: Switch2.State) {
         name = s.name
         presets = s.presets
         activePreset = s.status?.activePreset ?? s.activePreset
-        firmwareVersion = s.firmwareVersion
-        secondaryVersion = s.secondaryVersion
+        serialNumber = s.serialNumber
+        modelName = s.modelName
+        firmware = s.firmware
         analytics = s.analytics
     }
 
@@ -27,8 +29,9 @@ struct RigSnapshot: Codable, Equatable {
         var m = live
         m.name = live.name ?? name
         m.activePreset = live.activePreset ?? activePreset
-        m.firmwareVersion = live.firmwareVersion ?? firmwareVersion
-        m.secondaryVersion = live.secondaryVersion ?? secondaryVersion
+        m.serialNumber = live.serialNumber ?? serialNumber
+        m.modelName = live.modelName ?? modelName
+        m.firmware = live.firmware ?? firmware
         if m.analytics == Switch2.Analytics() { m.analytics = analytics }
         for (i, old) in presets.enumerated() where m.presets.indices.contains(i) {
             if m.presets[i].fahrenheit == nil { m.presets[i].fahrenheit = old.fahrenheit; m.presets[i].celsius = old.celsius }
@@ -160,7 +163,8 @@ final class Switch2Controller {
             profile: p?.profile?.name,
             holdSeconds: p?.holdSeconds,
             preset: Switch2.Limits.userPresets.contains(status.activePreset) ? status.activePreset : nil,
-            extended: status.sessionExtend > 0
+            extended: status.sessionExtend > 0,
+            shiftF: s.sessionShift
         ))
     }
 
@@ -180,6 +184,8 @@ final class Switch2Controller {
     var temperatureF: Int? { status?.temperatureFahrenheit }
     var activeIndex: Int { status?.activePreset ?? state.activePreset ?? 1 }
     var activePreset: Switch2.Preset? { state.activePresetSettings }
+    /// The active preset with what + and − on the rig have done to this session.
+    var runningPreset: Switch2.Preset? { state.runningPreset }
     var userPresets: [Switch2.Preset] { Array(state.presets[1...5]) }
     var extend: Int { status?.sessionExtend ?? 0 }
 

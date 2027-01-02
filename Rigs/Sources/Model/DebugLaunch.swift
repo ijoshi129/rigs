@@ -7,7 +7,7 @@ import RigKit
 /// - `-tab session|presets|lights|history|settings`
 /// - `-open connect|help|diagnostics|activity|activity2|preset:2|settings|settingshelp`
 /// - `-connect searching|connecting|waiting|failed|off|denied|unsupported`: the connect screen in that state
-/// - `-scene starting|heating|holding|stopping|stopfailed|done|stopped|lost|lostidle|syncing|lowbattery|error|ascent|ascentnew|ascentearly|valley|steady`:
+/// - `-scene starting|heating|holding|stopping|stopfailed|done|stopped|lost|lostidle|syncing|lowbattery|error|ascent|ascentnew|ascentearly|valley|steady|shifted|shiftedheating`:
 ///   the rig drawn in that state.
 ///   The controls still talk to the real (or simulated) rig underneath.
 ///   `-scene cycle` walks through a whole session on a loop, for recording motion.

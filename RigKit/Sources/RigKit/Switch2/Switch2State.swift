@@ -14,6 +14,19 @@ extension Switch2 {
         public var id: Int { index }
 
         public var curvePoints: [CurvePoint] { curve.filter { !$0.isEmpty } }
+
+        /// The whole profile moved up or down, never past what the rig can do.
+        public func shifted(by shift: Int) -> Preset {
+            guard shift != 0 else { return self }
+            func move(_ f: Int) -> Int { min(Limits.fahrenheit.upperBound, max(Limits.fahrenheit.lowerBound, f + shift)) }
+            var p = self
+            if let f = fahrenheit {
+                p.fahrenheit = move(f)
+                p.celsius = Temperature.fahrenheitToCelsius(move(f))
+            }
+            p.curve = curve.map { $0.isEmpty ? $0 : CurvePoint(seconds: $0.seconds, fahrenheit: move($0.fahrenheit)) }
+            return p
+        }
     }
 
     /// Everything known about one Switch 2, built up from its packets.
@@ -22,8 +35,10 @@ extension Switch2 {
         public var presets: [Preset] = (0...5).map { Preset(index: $0) }
         public var activePreset: Int?
         public var analytics = Analytics()
-        public var firmwareVersion: String?
-        public var secondaryVersion: String?
+        public var serialNumber: String?
+        public var modelName: String?
+        /// Read once per link, apart from the dump. Nil until then.
+        public var firmware: Firmware?
         public var name: String?
         public var hardware: HardwareStatus?
         public var cleaningActive = false
@@ -42,6 +57,15 @@ extension Switch2 {
             guard let i = activePreset ?? status?.activePreset, presets.indices.contains(i) else { return nil }
             return presets[i]
         }
+
+        /// How far the running session has been moved by + and − on the rig, in °F. 0 when idle.
+        public var sessionShift: Int {
+            guard let s = status, s.sessionActive, Limits.temperatureShift.contains(s.temperatureShift) else { return 0 }
+            return s.temperatureShift
+        }
+
+        /// The active preset as the rig is running it, moved by `sessionShift`.
+        public var runningPreset: Preset? { activePresetSettings?.shifted(by: sessionShift) }
 
         public mutating func apply(_ m: Message) {
             packetsReceived += 1
@@ -78,10 +102,10 @@ extension Switch2 {
                 } else {
                     nameBuffer = chunk
                 }
-            case let .firmwareVersion(v):
-                firmwareVersion = v
-            case let .secondaryVersion(v):
-                secondaryVersion = v
+            case let .serialNumber(v):
+                serialNumber = v
+            case let .modelName(v):
+                modelName = v
             case let .hardware(h):
                 hardware = h
             case let .maintenance(cleaning, reset):

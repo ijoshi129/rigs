@@ -107,7 +107,7 @@ final class Diagnostics: @unchecked Sendable {
         if let rig {
             let s = rig.state
             lines.append("Rig: \(rig.name) · \(rig.connected ? "connected" : "disconnected")")
-            lines.append("Firmware: \(s.firmwareVersion ?? "?") / \(s.secondaryVersion ?? "?") · packets \(s.packetsReceived)")
+            lines.append("Firmware: \(s.firmware?.device ?? "not read") · battery \(s.firmware?.battery ?? "?") · serial \(s.serialNumber ?? "?") · \(s.modelName ?? "?") · packets \(s.packetsReceived)")
             if let st = s.status {
                 lines.append("Last status: \(Self.describe(.status(st)))")
             }
@@ -167,6 +167,7 @@ final class Diagnostics: @unchecked Sendable {
             var parts = ["status", "preset \(s.activePreset)", "\(s.temperatureFahrenheit)°F"]
             parts.append(s.sessionActive ? "heating, \(s.sessionSecondsRemaining)s left" : "idle")
             if s.sessionExtend > 0 { parts.append("+\(s.sessionExtend * 10)s") }
+            if s.temperatureShift != 0 { parts.append("moved \(s.temperatureShift)°F") }
             parts.append("battery \(s.batteryPercent)%\(s.charging ? " charging" : "")")
             parts.append("light \(s.lightMode) @\(s.brightness)%")
             return parts.joined(separator: " · ")
@@ -178,8 +179,8 @@ final class Diagnostics: @unchecked Sendable {
         case let .customCurve(p, start, pts):
             return "preset \(p) curve from #\(start + 1): " + pts.map { "\($0.seconds)s→\($0.fahrenheit)°F" }.joined(separator: ", ")
         case let .nameChunk(final, d): return "name chunk \"\(d.cleanString)\"\(final ? " (last)" : "")"
-        case let .firmwareVersion(v): return "firmware \(v)"
-        case let .secondaryVersion(v): return "secondary firmware \(v)"
+        case let .serialNumber(v): return "serial \(v)"
+        case let .modelName(v): return "model \(v)"
         case let .hardware(h): return "hardware \(h)"
         case let .maintenance(clean, reset): return "maintenance cleaning=\(clean) reset=\(reset)"
         case let .analytics(a): return "analytics cycles=\(a.totalHeatingCycles.map(String.init) ?? "-") fav=\(a.favoriteTempF.map { "\($0)°F" } ?? "-")"

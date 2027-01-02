@@ -74,7 +74,10 @@ struct RigDisplay: Equatable {
     var link = Link.live
     var phase = Phase.idle
     var temperatureF: Int?
+    /// Where the session is headed now, with any move made on the rig.
     var targetF: Int?
+    /// How far + and − on the rig have moved this session, in °F.
+    var shiftF = 0
     var secondsLeft = 0
     var holdTotal = 30
     var extend = 0
@@ -98,7 +101,7 @@ struct RigDisplay: Equatable {
     /// Seconds of the timed part that have run, by the rig's own timer.
     var elapsed: Int { max(0, holdTotal - secondsLeft) }
     /// The timed part of the trace, `t` counted from when the timer started.
-    var timed: [HeatSample] { trace.timed(from: targetF, elapsed: elapsed) }
+    var timed: [HeatSample] { trace.timed(from: shiftF == 0 ? targetF : nil, elapsed: elapsed) }
     /// What the profile is doing: only Steady holds.
     var motion: TimedHeat.Motion {
         let temps = timed.map(\.f)
@@ -179,7 +182,8 @@ extension RigDisplay {
         } else if s == nil {
             link = .syncing
         }
-        let preset = rig.activePreset
+        let preset = rig.runningPreset
+        shiftF = rig.state.sessionShift
         temperatureF = rig.temperatureF
         targetF = preset?.fahrenheit
         profile = preset?.profile?.name
@@ -201,7 +205,9 @@ extension RigDisplay {
             let atTarget = targetF.map { s.temperatureFahrenheit >= $0 - 5 } ?? false
             // The trace remembers it too, for an app relaunched while a profile is below its start.
             let wasAtTarget = targetF.map { t in trace.contains { $0.f >= t - 5 } } ?? false
-            phase = memory.reachedTarget || atTarget || wasAtTarget ? .holding : .heating
+            // A moved target may never have been met, but a timer that runs says the same.
+            let timerRuns = shiftF != 0 && secondsLeft > 0 && secondsLeft < holdTotal - 1
+            phase = memory.reachedTarget || atTarget || wasAtTarget || timerRuns ? .holding : .heating
         } else if isHot {
             phase = .cooling
         }
@@ -232,6 +238,13 @@ extension RigDisplay {
             curve = kind; profile = kind.name
             trace = DebugLaunch.trace(target: 415, hold: 70, profile: kind.name, upTo: 18 + into)
             temperatureF = trace.last?.f
+        case "shifted":
+            phase = .holding; link = .live; targetF = 425; shiftF = 10; holdTotal = 70; extend = 0; secondsLeft = 41
+            curve = .ascent; profile = "Ascent"
+            trace = DebugLaunch.trace(target: 415, hold: 70, profile: "Ascent", upTo: 47).map { $0.t > 34 ? HeatSample(t: $0.t, f: $0.f + 10) : $0 }
+            temperatureF = trace.last?.f
+        case "shiftedheating": phase = .heating; temperatureF = 318; link = .live; targetF = 485; shiftF = -15
+            trace = DebugLaunch.trace(target: 500, hold: 30, profile: "Descent", upTo: 9)
         case "cycle": applyCycle(DebugClock.shared.t.truncatingRemainder(dividingBy: 22))
         case "done": phase = .cooling; temperatureF = 412; ending = .done; link = .live
         case "stopped": phase = .cooling; temperatureF = 286; ending = .stopped; link = .live

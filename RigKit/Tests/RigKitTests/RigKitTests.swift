@@ -128,7 +128,7 @@ import Testing
         #expect(state.presets[2].fahrenheit == 500)
         #expect(state.presets[1].profile == .descent)
         #expect(state.status?.activePreset == 2)
-        #expect(state.firmwareVersion == "G1.4.2")
+        #expect(state.serialNumber == "SIM00001")
 
         try await dev.startSession()
         for await s in dev.updates where s.status?.sessionActive == true { state = s; break }

@@ -99,6 +99,7 @@ public final class Switch2Simulator: @unchecked Sendable {
             settings.hapticFeedback = d.byte(11) == Switch2.flagOn
             settings.sessionExtend = Int(d.byte(12))
             settings.brightness = Int(d.byte(13))
+            settings.temperatureShift = Int(Int8(bitPattern: d.byte(14)))
             // The packet says how much is added in all, so only the difference counts.
             if wasActive, settings.sessionActive { sessionRemaining = max(1, sessionRemaining + (settings.sessionExtend - extendBefore) * 10) }
         }
@@ -111,12 +112,22 @@ public final class Switch2Simulator: @unchecked Sendable {
         switch c {
         case Switch2.UUIDs.modelNumber: Data("Switch 2".utf8)
         case Switch2.UUIDs.serialNumber: Data("SIM-000001".utf8)
-        case Switch2.UUIDs.softwareRevision: Data("1.4.2".utf8)
+        case Switch2.UUIDs.softwareRevision: Data("SW2-261202 001".utf8)
         case Switch2.UUIDs.hardwareRevision: Data("B".utf8)
         case Switch2.UUIDs.manufacturer: Data("Dr. Dabber".utf8)
         case Switch2.UUIDs.batteryLevel: Data([UInt8(lock.withLock { battery })])
         default: throw RigKitError.unsupported("read \(c)")
         }
+    }
+
+    /// + or − pressed on the rig during a session: 5 °F a click.
+    public func pressRocker(_ clicks: Int) {
+        lock.withLock {
+            guard settings.sessionActive else { return }
+            let r = Switch2.Limits.temperatureShift
+            settings.temperatureShift = min(r.upperBound, max(r.lowerBound, settings.temperatureShift + clicks * 5))
+        }
+        sendStatus()
     }
 
     // MARK: Heating
@@ -128,11 +139,11 @@ public final class Switch2Simulator: @unchecked Sendable {
         heater?.cancel()
         heater = Task { [weak self] in
             guard let self else { return }
-            let target = preset.fahrenheit ?? 500
             // Preheat: ramp up, then follow the profile while counting down.
             var ready = false, elapsed = 0
             while !Task.isCancelled {
                 let done: Bool = lock.withLock {
+                    let preset = preset.shifted(by: settings.temperatureShift), target = preset.fahrenheit ?? 500
                     if !ready, temperature < target {
                         temperature = min(target, temperature + Int(60 * speed))
                         return false
@@ -188,7 +199,7 @@ public final class Switch2Simulator: @unchecked Sendable {
     private func sendStatus() {
         let (s, t, rem, bat, chg) = lock.withLock { (settings, temperature, sessionRemaining, battery, charging) }
         let temp = s.unit == .fahrenheit ? t : Temperature.fahrenheitToCelsius(t)
-        emit([169, 20, 0, UInt8(s.activePreset), 0, 0, s.lightMode,
+        emit([169, 20, UInt8(bitPattern: Int8(s.temperatureShift)), UInt8(s.activePreset), 0, 0, s.lightMode,
               s.sessionActive ? Switch2.flagOn : 0,
               UInt8(s.autoShutOffMinutes), UInt8(s.autoShutOffMinutes),
               UInt8(temp >> 8), UInt8(temp & 0xFF), s.unit.rawValue,
@@ -215,8 +226,8 @@ public final class Switch2Simulator: @unchecked Sendable {
             emit([167, 6, UInt8(p.index), UInt8(h >> 8), UInt8(h & 0xFF), 167])
         }
         emit([168, 4, UInt8(lock.withLock { settings.activePreset }), 168])
-        emit([195, 12] + Array("G1.4.2   ".utf8) + [195])
-        emit([196, 11] + Array("B2.0.1  ".utf8) + [196])
+        emit([195, 11] + Array("SIM00001".utf8) + [195])
+        emit([196, 11] + Array("Switch 2".utf8) + [196])
         emit([225, 7, 1, 0, 0, 0, 225])
         emit([241, 5, 0, 0, 241])
         sendName()

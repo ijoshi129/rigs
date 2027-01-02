@@ -28,6 +28,11 @@ public actor Switch2Device {
     /// The timer has been seen going down in this session. Until then a
     /// remaining time of 0 may only mean that it has not started.
     private var countingDown = false
+    /// The remaining time shown now, and when it was first reported.
+    private var leftSince: (left: Int, at: ContinuousClock.Instant)?
+    /// Time was added in the last seconds. More time left than `most` means
+    /// the packet missed the session and started a new one.
+    private var lateAdd: (most: Int, until: ContinuousClock.Instant)?
     /// When a setting last went out with "session on" in it.
     private var carriedOnAt: ContinuousClock.Instant?
 
@@ -48,8 +53,15 @@ public actor Switch2Device {
 
     /// A status older than this says too little about whether the heat is still on.
     static let freshStatus: Duration = .milliseconds(250)
-    /// With this many seconds left or fewer, nothing with "session on" goes out.
+    /// With this many seconds left or fewer, nothing with "session on" goes
+    /// out, except more time: that is what the last seconds are for.
     static let endingSeconds = 2
+    /// The rig stays on for 0.5 to 1 s after it first shows 0 (measured over
+    /// ten sessions). Time can be added for this much of that.
+    static let addAfterZero: Duration = .milliseconds(250)
+    /// Added time in the last seconds may go by a status this old: waiting for
+    /// the next one could use up what is left.
+    static let lateAddStatus: Duration = .milliseconds(700)
     /// How long a change waits for its moment before it fails.
     static let changePatience: Duration = .seconds(6)
     /// A heat that comes back this soon after a setting went out was not asked for.
@@ -80,6 +92,15 @@ public actor Switch2Device {
         try await send(Switch2.Command.syncClock())
         try await Task.sleep(for: Switch2.Limits.presetGap)
         try await send(Switch2.Command.requestAnalytics())
+        // Beside everything else: a rig that doesn't answer this still works.
+        Task { [weak self] in await self?.readFirmware() }
+    }
+
+    private func readFirmware() async {
+        guard let value = try? await transport.read(from: Switch2.UUIDs.softwareRevision),
+              connected, let firmware = Switch2.Firmware(value) else { return }
+        state.firmware = firmware
+        continuation.yield(state)
     }
 
     public func disconnect() async {
@@ -117,10 +138,28 @@ public actor Switch2Device {
             stopPending = false
             countingDown = false
             addedTime = nil
+            lateAdd = nil
+            leftSince = nil
             return
         }
+        let left = s.sessionSecondsRemaining
+        if leftSince?.left != left {
+            // Only a value that follows the one before it was seen from its first moment.
+            leftSince = (left, leftSince?.left == left + 1 ? now : now - .seconds(1))
+        }
         if let before, before.sessionActive {
-            if s.sessionSecondsRemaining < before.sessionSecondsRemaining { countingDown = true }
+            if left < before.sessionSecondsRemaining { countingDown = true }
+            if let late = lateAdd {
+                if now >= late.until || startSentAt != nil {
+                    lateAdd = nil
+                } else if left > late.most {
+                    // Off and on again between two statuses.
+                    lateAdd = nil
+                    undoRestart()
+                } else if s.sessionExtend == addedTime?.steps {
+                    lateAdd = nil
+                }
+            }
         } else {
             countingDown = false
             // The session was over and is on again, right after a setting that
@@ -201,6 +240,18 @@ public actor Switch2Device {
         return isEnding
     }
 
+    /// The session may be over by the time more time reaches the rig.
+    private var tooLateToAdd: Bool {
+        guard isEnding, let seen = leftSince else { return false }
+        return ContinuousClock.now >= seen.at + .seconds(seen.left) + Self.addAfterZero
+    }
+
+    /// In the last seconds more time may still go out, and nothing else.
+    private var canAddLate: Bool {
+        guard isEnding, !stopPending, startSentAt == nil, !tooLateToAdd, let at = lastStatusAt else { return false }
+        return ContinuousClock.now - at < Self.lateAddStatus
+    }
+
     private var statusIsFresh: Bool {
         lastStatusAt.map { ContinuousClock.now - $0 < Self.freshStatus } ?? false
     }
@@ -210,11 +261,11 @@ public actor Switch2Device {
     /// The packet always says whether the session is on, and the app only
     /// knows that from the last status. During a session a change therefore
     /// goes out right behind a fresh status, and in the last seconds it waits
-    /// until the rig has ended the session.
+    /// until the rig has ended the session. Only added time does not wait.
     private func updateSettings(addsTime: Bool = false, _ change: @escaping @Sendable (inout Switch2.Settings) -> Void) async throws {
         guard connected else { throw RigKitError.notConnected }
         _ = try currentSettings()
-        if addsTime, isEnding, !stopPending { throw Self.tooLate }
+        if addsTime, tooLateToAdd, !stopPending { throw Self.tooLate }
         changeCount += 1
         let id = changeCount
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
@@ -227,7 +278,7 @@ public actor Switch2Device {
         }
     }
 
-    static let tooLate = RigKitError.invalidValue("the session is about to end, so no time was added.")
+    static let tooLate = RigKitError.invalidValue("the session was already ending, so no time was added.")
 
     private func expire(_ id: Int) {
         guard let i = queued.firstIndex(where: { $0.id == id }) else { return }
@@ -238,9 +289,15 @@ public actor Switch2Device {
     private func flush() {
         guard !queued.isEmpty, let s = state.status else { return }
         if isEnding, !stopPending {
-            let late = queued.filter(\.addsTime)
-            queued.removeAll(where: \.addsTime)
-            for c in late { c.done.resume(throwing: Self.tooLate) }
+            let adds = queued.filter(\.addsTime)
+            if tooLateToAdd {
+                queued.removeAll(where: \.addsTime)
+                for c in adds { c.done.resume(throwing: Self.tooLate) }
+            } else if canAddLate, !adds.isEmpty {
+                queued.removeAll(where: \.addsTime)
+                Task { await self.write(adds) }
+            }
+            return
         }
         guard !couldTouchHeat, !queued.isEmpty, stopPending || !s.sessionActive || statusIsFresh else { return }
         let batch = queued
@@ -253,8 +310,10 @@ public actor Switch2Device {
         var refused: [Int: any Error] = [:]
         do {
             try await send {
-                if couldTouchHeat { throw NotNow() }
+                let late = canAddLate && batch.allSatisfy(\.addsTime)
+                if couldTouchHeat, !late { throw NotNow() }
                 var settings = try currentSettings()
+                let stepsBefore = settings.sessionExtend
                 var packet = try Switch2.Command.settings(settings)
                 for c in batch {
                     var next = settings
@@ -265,6 +324,10 @@ public actor Switch2Device {
                 if settings.sessionActive { carriedOnAt = .now }
                 if batch.contains(where: { $0.addsTime && refused[$0.id] == nil }) {
                     addedTime = (settings.sessionExtend, .now + Self.addedTimePatience)
+                    if late, let left = state.status?.sessionSecondsRemaining {
+                        // Ten more than asked for, in case + and − were pressed on the rig as well.
+                        lateAdd = (left + (settings.sessionExtend - stepsBefore) * 10 + 12, .now + Self.restartWindow)
+                    }
                 }
                 return packet
             }
@@ -288,6 +351,7 @@ public actor Switch2Device {
         _ = try currentSettings()
         stopPending = false
         addedTime = nil
+        lateAdd = nil
         startSentAt = .now
         do {
             try await send {
@@ -323,9 +387,13 @@ public actor Switch2Device {
     /// True from a stop being sent until the rig reports the session off.
     public var isStopPending: Bool { stopPending }
 
-    /// Sets the time added to the running hold to `steps` × 10 s in all. 0 to 9. Refused in the last
-    /// two seconds, when it could start a new session instead.
-    public func extendSession(steps: Int) async throws { try await updateSettings(addsTime: true) { $0.sessionExtend = steps } }
+    /// Sets the time added to the running hold to `steps` × 10 s in all. 0 to 9. Works until
+    /// just after the timer shows 0, then it is refused: it could start a new session instead.
+    public func extendSession(steps: Int) async throws {
+        // Taking time off is not worth a risk in the last seconds.
+        if isEnding, !stopPending, steps <= (try currentSettings().sessionExtend) { throw Self.tooLate }
+        try await updateSettings(addsTime: true) { $0.sessionExtend = steps }
+    }
 
     public func setActivePreset(_ preset: Int) async throws {
         guard Switch2.Limits.userPresets.contains(preset) else { throw RigKitError.invalidValue("preset \(preset)") }

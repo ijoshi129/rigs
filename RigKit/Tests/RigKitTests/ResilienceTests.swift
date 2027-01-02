@@ -46,7 +46,7 @@ private func fastSim() -> Switch2Simulator {
 
         #expect(Switch2.Message.parse(Data([0xa3, 0x08, 0x03, 0x01, 0xf3, 0x01, 0x03, 0xa3])) == .presetTemperature(preset: 3, fahrenheit: 499, celsius: 259))
         #expect(Switch2.Message.parse(Data([0xa5, 0x05, 0x01, 0xc1, 0xa5])) == .presetProfile(preset: 1, profile: .descent))
-        #expect(Switch2.Message.parse(Data([0xc3, 0x0b] + Array("22680412".utf8) + [0xc3])) == .firmwareVersion("22680412"))
+        #expect(Switch2.Message.parse(Data([0xc3, 0x0b] + Array("22680412".utf8) + [0xc3])) == .serialNumber("22680412"))
         #expect(Switch2.Message.parse(Data([0xad, 0x06, 0xff, 0x00, 0x00, 0xad])) == .unknown(opcode: 173, Data([0xad, 0x06, 0xff, 0x00, 0x00, 0xad])))
     }
 

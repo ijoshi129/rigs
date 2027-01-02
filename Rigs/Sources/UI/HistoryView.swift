@@ -118,6 +118,7 @@ struct HistoryView: View, Equatable {
         let facts = [
             e.duration.map { clockText(Int($0.rounded())) },
             e.holdSeconds.map { "\($0) s session" + (e.extended ? ", extended" : "") },
+            e.shiftF != nil ? "adjusted on the rig" : nil,
             e.peakF > 0 ? "peak \(tempText(e.peakF, units))°" : nil,
             // One or the other: both make the row three lines long.
             finish(e) ?? e.heatUpSeconds.map { "\($0) s to heat" },

@@ -38,7 +38,7 @@ struct SessionView: View {
             return TimedHeat.forecast(p, history: scene.hasPrefix("ascent") && scene != "ascent" ? [] : [last])
         }
         #endif
-        return rig.activePreset.flatMap { TimedHeat.forecast($0, history: model.log.entries) }
+        return rig.activePreset.flatMap { TimedHeat.forecast($0, history: model.log.entries) }?.shifted(by: d.shiftF)
     }
 
     var body: some View {
@@ -234,7 +234,7 @@ struct SessionView: View {
     }
 
     private func detail(_ d: RigDisplay) -> String {
-        let preset = [d.profile, "\(d.holdTotal - d.extend * 10) s session" + (d.extend > 0 ? " + \(d.extend * 10) s" : "")].compactMap { $0 }.joined(separator: " · ")
+        let preset = [d.profile, "\(d.holdTotal - d.extend * 10) s session" + (d.extend > 0 ? " + \(d.extend * 10) s" : ""), moved(d)].compactMap { $0 }.joined(separator: " · ")
         switch d.link {
         case .syncing: return "Getting its presets and settings."
         case .reconnecting, .offline:
@@ -260,7 +260,17 @@ struct SessionView: View {
         // Difference of the shown numbers, so it adds up in Celsius too.
         let delta = (Int(tempText(now, units)) ?? 0) - (Int(tempText(from, units)) ?? 0)
         let sign = delta > 0 ? "+" : delta < 0 ? "\u{2212}" : ""
+        // After a move on the rig, "so far" would mix the move with the profile's own change.
+        if let moved = moved(d) { return "\(curve.name) from \(tempText(from, units))° · \(moved)" }
         return "\(curve.name) from \(tempText(from, units))° · \(sign)\(abs(delta))° so far"
+    }
+
+    /// "moved +10°" once + or − on the rig has changed this session.
+    private func moved(_ d: RigDisplay) -> String? {
+        guard d.shiftF != 0, let now = d.targetF else { return nil }
+        // Difference of the shown numbers, so it adds up in Celsius too.
+        let by = (Int(tempText(now, units)) ?? 0) - (Int(tempText(now - d.shiftF, units)) ?? 0)
+        return "moved \(by < 0 ? "\u{2212}" : "+")\(abs(by))°"
     }
 
     private struct PlanKey: Equatable {
