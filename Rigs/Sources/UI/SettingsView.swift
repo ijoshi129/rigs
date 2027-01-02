@@ -8,6 +8,8 @@ struct SettingsView: View {
     @Environment(SessionMemory.self) private var memory
     @AppStorage(Prefs.units) private var units: Units = .f
     @AppStorage(Prefs.heatColorsNumber) private var heatColors = true
+    @AppStorage(Prefs.firmwareCheck) private var firmwareCheck = true
+    @State private var showFirmware = DebugLaunch.open == "firmware"
     @State private var confirmForget = false
     @State private var confirmCleaning = false
     @State private var renaming = false
@@ -50,6 +52,18 @@ struct SettingsView: View {
                 Notice(tone: .error, text: e, onDismiss: { rig.lastError = nil }).padding(.top, 14)
             }
 
+            SectionLabel("Rig firmware")
+            Surface {
+                Button { showFirmware = true } label: {
+                    Row(title: firmwareTitle, detail: firmwareDetail, stacks: false) { chevron }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Row(title: "Check for updates", detail: "Asks Dr. Dabber once a day", last: true) {
+                    SquareToggle(isOn: $firmwareCheck, label: "Check for rig updates")
+                }
+            }
+
             SectionLabel("In the app")
             Surface {
                 Row(title: "Units") {
@@ -77,9 +91,11 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
             }
 
-            Footnote("Rigs \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") · Nothing leaves your phone. No account, no cloud.")
+            Footnote("Rigs \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") · No account, no cloud. Your sessions and settings stay on this phone.")
         }
         .sheet(isPresented: $showHelp) { HelpSheet() }
+        .sheet(isPresented: $showFirmware) { FirmwareSheet(rigVersion: rig.state.firmware?.device) }
+        .onChange(of: firmwareCheck) { model.firmware.checkIfDue() }
         .confirmationDialog("Forget this rig?", isPresented: $confirmForget, titleVisibility: .visible) {
             Button("Forget", role: .destructive) { Task { await model.forget() } }
         } message: {
@@ -102,6 +118,19 @@ struct SettingsView: View {
         } message: {
             Text("Up to 29 letters, numbers, and symbols.")
         }
+    }
+
+    private var firmwareTitle: String {
+        let r = model.firmware.record
+        return r.update.map { "\($0) is out" } ?? r.latest.map { "Latest is \($0)" } ?? "Not checked yet"
+    }
+
+    private var firmwareDetail: String {
+        let r = model.firmware.record
+        if r.update != nil { return "See what's new and how to get it" }
+        // Only a rig that says its version can be called up to date.
+        if rig.state.firmware != nil, r.latest != nil { return "Your rig is up to date" }
+        return "See what's in it"
     }
 
     private var chevron: some View {

@@ -31,7 +31,8 @@ struct RigSnapshot: Codable, Equatable {
         m.activePreset = live.activePreset ?? activePreset
         m.serialNumber = live.serialNumber ?? serialNumber
         m.modelName = live.modelName ?? modelName
-        m.firmware = live.firmware ?? firmware
+        // 0.4.2 could save the chip's stock text here.
+        m.firmware = live.firmware ?? firmware.flatMap { Switch2.Firmware.isVersion($0.device) ? $0 : nil }
         if m.analytics == Switch2.Analytics() { m.analytics = analytics }
         for (i, old) in presets.enumerated() where m.presets.indices.contains(i) {
             if m.presets[i].fahrenheit == nil { m.presets[i].fahrenheit = old.fahrenheit; m.presets[i].celsius = old.celsius }

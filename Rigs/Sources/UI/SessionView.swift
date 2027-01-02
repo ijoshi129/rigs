@@ -25,6 +25,8 @@ struct SessionView: View {
     /// The last thing the power button showed before Stop took its place.
     @State private var wasStarting = false
 
+    @State private var showFirmware = false
+
     /// Where the active preset is expected to go. Worked out when a session starts, not on every reading.
     @State private var forecast: TimedHeat.Forecast?
 
@@ -117,6 +119,7 @@ struct SessionView: View {
             stage.fly("\(tempText(rig.state.presets[i].fahrenheit, units))°", from: "ladder.\(i)", to: "heatLabel", animated: !reduceMotion)
         }
         .sensoryFeedback(.impact(weight: .heavy), trigger: d.isActive)
+        .sheet(isPresented: $showFirmware) { firmwareSheet }
     }
 
     // MARK: Backdrop
@@ -273,6 +276,8 @@ struct SessionView: View {
         return "moved \(by < 0 ? "\u{2212}" : "+")\(abs(by))°"
     }
 
+    private var firmwareSheet: some View { FirmwareSheet(rigVersion: rig.state.firmware?.device) }
+
     private struct PlanKey: Equatable {
         let phase: RigDisplay.Phase, preset: Int, target: Int?, curve: Switch2.HeatingProfile?
     }
@@ -286,6 +291,10 @@ struct SessionView: View {
             }
             if let e = d.error, !d.isActive {
                 Notice(tone: .error, text: e, onDismiss: { rig.lastError = nil })
+            }
+            // Never during a session, and last in line behind anything that needs doing now.
+            if let v = model.firmware.record.announced, !d.isActive, !d.starting, d.error == nil {
+                Notice(text: "New rig firmware: \(v)", actionTitle: "See what's new", action: { showFirmware = true }, onDismiss: { model.firmware.dismiss() })
             }
             if d.batteryIsLow, !d.isActive, d.link == .live {
                 Notice(tone: .warning, text: "Battery at \(d.battery ?? 0)%. Charge the rig soon.")

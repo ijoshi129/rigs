@@ -67,6 +67,7 @@ public actor Switch2Device {
     /// A heat that comes back this soon after a setting went out was not asked for.
     static let addedTimePatience: Duration = .seconds(2)
     static let restartWindow: Duration = .seconds(3)
+    static let firmwareRetry: Duration = .seconds(10)
 
     public init(transport: any BLETransport, characteristics: Switch2.Characteristics = .control) {
         self.transport = transport
@@ -97,10 +98,20 @@ public actor Switch2Device {
     }
 
     private func readFirmware() async {
-        guard let value = try? await transport.read(from: Switch2.UUIDs.softwareRevision),
-              connected, let firmware = Switch2.Firmware(value) else { return }
-        state.firmware = firmware
-        continuation.yield(state)
+        // Once now and once after the dump, in case the rig only fills it in
+        // by then. The other fields are read for the log too, and in case the
+        // version is in one of them.
+        for attempt in 1...2 {
+            for id in [Switch2.UUIDs.softwareRevision, Switch2.UUIDs.hardwareRevision, Switch2.UUIDs.modelNumber] {
+                guard connected else { return }
+                guard let value = try? await transport.read(from: id), connected,
+                      let firmware = Switch2.Firmware(value) else { continue }
+                state.firmware = firmware
+                continuation.yield(state)
+                return
+            }
+            if attempt == 1 { try? await Task.sleep(for: Self.firmwareRetry) }
+        }
     }
 
     public func disconnect() async {

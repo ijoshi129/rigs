@@ -9,6 +9,7 @@ import RigKit
 @MainActor @Observable
 final class AppModel {
     let log = SessionLog()
+    let firmware = FirmwareUpdates()
     let bluetooth: BluetoothManager?
     let isMock: Bool
 

@@ -8,6 +8,7 @@ enum Units: String, CaseIterable {
 enum Prefs {
     static let units = "units"
     static let heatColorsNumber = "heatColorsNumber"
+    static let firmwareCheck = "firmwareCheck"
 }
 
 /// Formats a Fahrenheit value in the chosen units, rounded.

@@ -29,6 +29,8 @@ enum DebugLaunch {
     static var showsConnect: Bool { open == "connect" || open == "help" || connect != nil }
     static var scene: String? { value(after: "-scene") }
     static var motion: String? { value(after: "-motion") }
+    /// `-firmware new|current`: a made-up firmware check.
+    static var firmware: String? { value(after: "-firmware") }
     static var edit: String? { value(after: "-edit") }
     static var history: String? { value(after: "-history") }
     /// `-scroll bottom` opens the scrolling screens at their end.

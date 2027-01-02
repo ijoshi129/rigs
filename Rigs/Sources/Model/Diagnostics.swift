@@ -242,7 +242,7 @@ final class LoggingTransport: BLETransport, @unchecked Sendable {
         let name = Diagnostics.name(characteristic)
         do {
             let value = try await inner.read(from: characteristic)
-            log.record(.rx, "read \(name) \(Diagnostics.hex(value))")
+            log.record(.rx, "read \(name) \(Diagnostics.hex(value))  ← \"\(value.cleanString)\"")
             return value
         } catch {
             log.record(.error, "read \(name) failed: \(error)")

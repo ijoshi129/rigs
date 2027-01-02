@@ -241,8 +241,10 @@ public enum Switch2 {
         }
     }
 
-    /// What characteristic 2A28 says: `SW2-261202`, then the battery's own
-    /// version after one separator. The settings dump carries neither.
+    /// What characteristic 2A28 should say: `SW2-261202`, then the battery's
+    /// own version after one separator. A real rig has been seen answering
+    /// "Software Revision", the Bluetooth chip's stock text, so anything that
+    /// does not look like a version is not one.
     public struct Firmware: Equatable, Sendable, Codable {
         public var device: String
         public var battery: String?
@@ -250,11 +252,16 @@ public enum Switch2 {
         public init?(_ value: Data) {
             var text = value.cleanString
             if text.hasPrefix("//") { text = String(text.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
-            let device = text.prefix(10).trimmingCharacters(in: .whitespaces)
-            guard !device.isEmpty else { return nil }
+            let device = String(text.prefix(10))
+            guard Self.isVersion(device) else { return nil }
             self.device = device
             let battery = text.dropFirst(11).trimmingCharacters(in: .whitespaces)
             self.battery = battery.isEmpty ? nil : battery
+        }
+
+        /// `SW2-` or `SWG-` and a date as six digits.
+        public static func isVersion(_ text: String) -> Bool {
+            text.wholeMatch(of: /SW[2G]-[0-9]{6}/) != nil
         }
     }
 

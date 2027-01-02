@@ -78,6 +78,7 @@ struct RootView: View {
         .sheet(isPresented: $showDiagnostics) { DiagnosticsSheet() }
         .onChange(of: scenePhase) { _, phase in
             Diagnostics.shared.record(.app, "app \(phase == .active ? "active" : phase == .background ? "in background" : "inactive")")
+            if phase == .active { model.firmware.checkIfDue() }
         }
     }
 
@@ -168,6 +169,7 @@ struct MainView: View {
         .environment(nav)
         .environment(memory)
         .environment(stage)
+        .onChange(of: rig.state.firmware, initial: true) { _, f in model.firmware.rigReported(f?.device) }
         .onChange(of: rig.status, initial: true) {
             memory.observe(rig.status, targetF: rig.runningPreset?.fahrenheit)
         }

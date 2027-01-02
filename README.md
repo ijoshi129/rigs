@@ -1,6 +1,6 @@
 # Rigs
 
-Control a **Dr. Dabber Switch 2** from your phone over Bluetooth. No account, no cloud, nothing leaves your device.
+Control a **Dr. Dabber Switch 2** from your phone over Bluetooth. No account, no cloud; your sessions and settings stay on your device. The iOS app asks Dr. Dabber once a day whether there is new rig firmware, which you can turn off.
 
 **Use it:** https://ijoshi129.github.io/rigs/
 
